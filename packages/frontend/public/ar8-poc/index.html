@@ -1,0 +1,155 @@
+<!doctype html>
+<!--
+  /ar8-poc — fully SELF-HOSTED 8th Wall Sky Effects smoke page (Gate 0 / PR-3b).
+  Engine + all chunks/workers/models + 8frame + xrextras + landing-page are
+  served from our own /vendor/8thwall/ (no CDN). Static file under public/ —
+  Next.js serves it verbatim. Open it at /ar8-poc/index.html (Next serves public/
+  files at their exact path and does NOT serve a directory index, so a bare
+  /ar8-poc 404s).
+
+  ROBUST INIT: the official example puts the <a-scene> in the initial HTML and
+  relies on a FAST CDN so window.XR8 is defined (via xr.js's async chunk import)
+  before A-Frame initialises the 8th Wall components. On a slower self-hosted
+  delivery that race is lost → "Can't find variable: XR8" and the sky layer
+  composites over a default region instead of the real segmented sky. So we do
+  NOT put the scene in the initial DOM; we wait for the engine's `xrloaded`
+  event (XR8 ready), then inject the scene. This is delivery-speed independent
+  and is the pattern the React /ar8 integration will use.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>NOROSI /ar8 — Sky Effects (self-hosted PoC)</title>
+
+    <!-- self-hosted, same-origin (was jsDelivr in the official example) -->
+    <script src="/vendor/8thwall/8frame-1.5.0.min.js"></script>
+    <script src="/vendor/8thwall/xrextras/xrextras.js"></script>
+    <script src="/vendor/8thwall/landing-page/landing-page.js"></script>
+    <!--
+      data-preload-chunks="slam" mirrors the official example and the EXACT config
+      device-verified for this smoke page. Sky Effects does not require SLAM, so the
+      React /ar8 should drop the preload (and re-verify on device) — a Gate-0
+      optimization. Kept here so this reference stays faithful to what was verified.
+    -->
+    <script src="/vendor/8thwall/xr/xr.js" data-preload-chunks="slam"></script>
+
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+      }
+      /* Optional in-app credit. For a WEB project, license compliance is already
+         satisfied by the source-visible notice at the top of the unmodified
+         xr.js + the public xr/LICENSE (8thwall.org/docs/open-source); a visible
+         in-experience notice is only REQUIRED for compiled/packaged apps. Kept
+         here as a courtesy — the React /ar8 does not need an attribution UI. */
+      #xr-engine-attribution {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: max(env(safe-area-inset-bottom, 0px), 6px);
+        z-index: 2147483647;
+        text-align: center;
+        font:
+          11px/1.4 -apple-system,
+          system-ui,
+          sans-serif;
+        color: rgba(255, 255, 255, 0.85);
+        text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+        pointer-events: none;
+      }
+      #xr-engine-attribution a {
+        color: #fff;
+        pointer-events: auto;
+      }
+      #boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: rgba(255, 255, 255, 0.6);
+        font:
+          13px -apple-system,
+          system-ui,
+          sans-serif;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="boot">Loading engine…</div>
+
+    <script>
+      // The only app code from the official example (src/app.js).
+      AFRAME.registerComponent('sky-recenter', {
+        init() {
+          const recenter = () => {
+            this.el.emit('recenter')
+            this.el.removeEventListener('sky-coaching-overlay.hide', recenter)
+          }
+          this.el.addEventListener('sky-coaching-overlay.hide', recenter)
+        },
+      })
+
+      // Build the sky scene ONLY after the engine is ready (window.XR8 defined).
+      function startSkyScene() {
+        if (window.__skyStarted) return
+        window.__skyStarted = true
+        const boot = document.getElementById('boot')
+        if (boot) boot.remove()
+        const scene = document.createElement('a-scene')
+        scene.setAttribute('xrextras-loading', '')
+        scene.setAttribute('xrextras-runtime-error', '')
+        scene.setAttribute('landing-page', '')
+        scene.setAttribute('sky-coaching-overlay', '')
+        scene.setAttribute('sky-recenter', '')
+        scene.setAttribute('renderer', 'colorManagement: true')
+        scene.setAttribute('xrlayers', '')
+        scene.innerHTML = `
+          <a-assets>
+            <img id="skyTexture" src="assets/space.png" crossorigin="anonymous" />
+          </a-assets>
+          <a-camera position="0 3 0"></a-camera>
+          <a-entity xrlayerscene="name: sky; edgeSmoothness: 0.6">
+            <a-sky material="src: #skyTexture; transparent: true; opacity: 1;"></a-sky>
+            <a-box position="0 10 -10" scale="5 5 5"
+                   material="color: #AD50FF; shader: flat; src: assets/cube-texture.png" shadow></a-box>
+            <a-entity light="type: ambient; intensity: 1;"></a-entity>
+          </a-entity>`
+        document.body.appendChild(scene)
+      }
+
+      if (window.XR8) {
+        startSkyScene()
+      } else {
+        window.addEventListener('xrloaded', startSkyScene, { once: true })
+        // Safety net: if for some reason `xrloaded` doesn't fire, poll for XR8.
+        let tries = 0
+        const t = setInterval(() => {
+          if (window.XR8) {
+            clearInterval(t)
+            startSkyScene()
+          } else if (++tries > 200) {
+            clearInterval(t) // ~20s; give up (engine failed to load)
+          }
+        }, 100)
+      }
+    </script>
+
+    <div id="xr-engine-attribution">
+      Includes the XR Engine software developed by Niantic Spatial, Inc. © 2026
+      Niantic Spatial, Inc. All rights reserved.
+      <a href="https://github.com/8thwall/engine/blob/main/LICENSE" target="_blank" rel="noopener"
+        >License</a
+      >
+    </div>
+  </body>
+</html>

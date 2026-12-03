@@ -1,0 +1,31 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    // Issue #125 — migrated from deprecated "node" (alias "node10") to "bundler"
+    // on TypeScript 6.0.3. Per TS 6.0 release notes / compiler validator (TS5095),
+    // "bundler" + module:"commonjs" is an explicitly supported combination.
+    // Hardhat 2.26.3's transpile-only ts-node path still loads .ts via require()
+    // correctly under this pair (verified by green pnpm contracts:compile +
+    // pnpm contracts:test).
+    //
+    // History:
+    //   - #120 Phase 1 added ignoreDeprecations:"5.0" as a defensive marker
+    //     (no-op on TS 5.9.3; PR #126).
+    //   - #125 (this change) bumped TypeScript to 6.0.3 monorepo-wide and
+    //     completed the real migration off "node"/"node10".
+    "moduleResolution": "bundler",
+    // Issue #125 — TypeScript 6.0 changes the `types` default from
+    // auto-discover-all-@types to []. Explicitly enumerate the @types this
+    // package's scripts/tests need (Node globals + Mocha describe/it/before).
+    "types": ["node", "mocha"],
+    "outDir": "./dist",
+    "rootDir": "./",
+    "composite": true,
+    "esModuleInterop": true
+  },
+  "include": ["scripts", "test", "hardhat.config.ts", "deploy"],
+  "exclude": ["node_modules", "artifacts", "cache", "typechain-types"],
+  "files": ["./hardhat.config.ts"]
+}

@@ -1,0 +1,67 @@
+THIRD-PARTY SOFTWARE NOTICES — packages/frontend
+================================================
+
+Third-party components used by the NOROSI frontend and their license/attribution
+requirements. Gate 0 (8th Wall Sky Effects / /ar8) RESOLVED 2026-06-26 — licenses
+verified verbatim from the upstream LICENSE files / npm tarballs. Artifacts are
+vendored under public/vendor/8thwall/ in PR-3b; this file is the canonical record.
+
+--------------------------------------------------------------------------------
+[MIT] 8th Wall open-source engine framework
+  Source : https://github.com/8thwall/8thwall  (packages/engine, built from source)
+  License: MIT — Copyright 2026 Niantic Spatial, Inc.
+  Notes  : The MIT framework includes Sky Segmentation. "no commercial
+           restrictions" (8thwall.org/docs/open-source). Retain the MIT copyright
+           + permission text wherever the build output is redistributed.
+
+[MIT] 8Frame (8th Wall's A-Frame fork)
+  Source : https://github.com/8thwall/8frame  (branch: master; e.g. 8frame-1.5.0.min.js)
+  License: MIT — Copyright (c) 2015-2017 A-Frame authors
+  Notes  : Separate repo from the engine. Standard A-Frame MIT license.
+
+[MIT] @8thwall/xrextras
+  Source : https://www.npmjs.com/package/@8thwall/xrextras  (dist/xrextras.js + dist/resources/)
+  License: MIT — Copyright 2026 Niantic Spatial, Inc.  (dist/LICENSE is MIT, NOT
+           the engine license). Keep the bundled LICENSE alongside the vendored files.
+
+[MIT] @8thwall/landing-page (optional; not used for the minimal sky scene)
+  Source : https://www.npmjs.com/package/@8thwall/landing-page
+  License: MIT — Copyright 2025 Niantic Spatial, Inc.
+
+--------------------------------------------------------------------------------
+[PROPRIETARY] @8thwall/engine-binary  (XR Engine License Agreement, NOT MIT)
+  Source : https://github.com/8thwall/engine  (npm: @8thwall/engine-binary@1; dist/xr.js + resources/)
+  License: XR Engine License Agreement — Copyright (c) 2026 Niantic Spatial, Inc.
+           All rights reserved. Full text:
+           https://github.com/8thwall/engine/blob/main/LICENSE
+
+  Self-hosting is PERMITTED for NOROSI (a free app; sky is one feature — it fails
+  both prongs of the §1.2 fee-AND-substantial-value bar), provided ALL of:
+
+  1. ORIGINAL FORM ONLY. Serve the published dist/ files byte-for-byte from
+     public/vendor/8thwall/ (Next.js serves public/ verbatim). Do NOT modify,
+     re-minify, transpile, or bundle them into app code.
+
+  2. ATTRIBUTION. The required notice is:
+
+        This product includes the XR Engine software developed by
+        Niantic Spatial, Inc. Copyright (c) 2026 Niantic Spatial, Inc.
+        All rights reserved.
+
+     plus the LICENSE text / link: https://github.com/8thwall/engine/blob/main/LICENSE
+
+     For a WEB project (this is /ar8), 8thwall.org/docs/open-source says the
+     accessibility requirement is satisfied when the unmodified files + LICENSE
+     are publicly source-visible (view-source / devtools / public repo). We
+     already meet this: the vendored xr/xr.js BEGINS with that exact notice
+     (visible in devtools) and xr/LICENSE is served publicly. A separate VISIBLE
+     in-experience notice (about/credits/legal screen) is only REQUIRED for
+     COMPILED/PACKAGED apps (native/bundled), NOT for web — so /ar8 does not need
+     an attribution UI (one is optional/nice-to-have).
+
+  3. The license is REVOCABLE on 5 days' notice (§7.2) and carries an indemnity
+     (§5) + Feedback IP-assignment (§2). Legal sign-off required before launch.
+
+  Keep each engine LICENSE file vendored at public/vendor/8thwall/xr/LICENSE
+  (and xrextras/LICENSE, landing-page/LICENSE).
+--------------------------------------------------------------------------------

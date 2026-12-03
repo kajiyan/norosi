@@ -1,0 +1,23 @@
+{
+  "NOTO_FAMILY": "Noto Sans JP",
+  "fonts": [
+    {
+      "name": "NotoSansJP-Regular.otf",
+      "family": "Noto Sans JP",
+      "sha256": "dff723ba59d57d136764a04b9b2d03205544f7cd785a711442d6d2d085ac5073",
+      "byteLength": 4533028
+    },
+    {
+      "name": "NotoSansJP-Bold.otf",
+      "family": "Noto Sans JP",
+      "sha256": "1b0edfb500b73a4fa8a4fcaae1bbbd403994e08e73e3e0da37e70d3853f42c5f",
+      "byteLength": 4656448
+    },
+    {
+      "name": "Norosi-Regular.otf",
+      "family": "Norosi",
+      "sha256": "37cc9db7772fb0cee91422d3cc27a4f266811b23e3d94435cd1fd43c85e08459",
+      "byteLength": 5444
+    }
+  ]
+}

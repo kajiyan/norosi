@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build output
+build/
+generated/
+
+# Environment variables
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# Graph
+subgraph.yaml
+
+# Matchstick binary (downloaded by graph test)
+tests/.bin/

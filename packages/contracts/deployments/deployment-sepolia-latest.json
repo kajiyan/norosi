@@ -1,0 +1,11 @@
+{
+  "network": "sepolia",
+  "chainId": 11155111,
+  "deployer": "0x113E971Bf59b8c7F3C276EBf97dd7646D97F22eC",
+  "timestamp": "2025-10-13T14:50:01.039Z",
+  "contracts": {
+    "DateTime": "0x896D253F8d5cc6E6A6f968F2E96cC1961Fe81119",
+    "Fumi": "0xc97efD70f1B0563FC4f09f64001639d6d1CE10fd",
+    "GeoRelationalNFT": "0x7b05Ae982330Ab9C3dBbaE47ec1AE8e7a32458b5"
+  }
+}

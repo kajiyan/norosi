@@ -1,0 +1,90 @@
+%%{init: {'theme': 'base', 'themeVariables': { 'primaryColor': '#E8F4FD', 'primaryTextColor': '#1a1a1a', 'primaryBorderColor': '#4A90D9', 'lineColor': '#5C6BC0', 'secondaryColor': '#FFF3E0', 'tertiaryColor': '#E8F5E9'}}}%%
+flowchart TB
+    subgraph Standards["ERC/EIP Standards"]
+        direction LR
+        ERC721["ERC-721<br/>NFT Standard"]
+        ERC5521["ERC-5521<br/>Referable NFT"]
+        EIP712["EIP-712<br/>Typed Signing"]
+    end
+
+    subgraph MainContract["GeoRelationalNFT.sol"]
+        direction TB
+        MINT["NFT発行<br/><code>mint / signedMint</code>"]
+        ENCODE["位置情報エンコード<br/><code>tokenId = quadrant×10²⁰ + |lat|×10¹⁰ + |lon|</code>"]
+        REF["関係性記録<br/><code>setNodeReferring / referredOf</code>"]
+        HYBRID["ハイブリッドストレージ<br/><code>≤54B inline | ≥55B SSTORE2</code>"]
+    end
+
+    subgraph SVGContract["Fumi.sol（SVG生成）"]
+        direction TB
+        LUT["正弦波LUT<br/><code>SIN_U24: 2703 bytes</code><br/><i>901 entries × 3 bytes</i>"]
+        WAVE["波形生成<br/><code>12 waves × 29 segments</code>"]
+        RENDER["動的SVG描画<br/><code>9-12KB output</code>"]
+    end
+
+    subgraph GeoContract["GeoMath.sol（距離計算）"]
+        direction TB
+        TAYLOR["Taylor級数近似<br/><code>cos(x) ≈ 1 - x²/2</code>"]
+        DIST["距離算出<br/><code>√(Δlat² + Δlon²×cos²)</code>"]
+        SQRT["Newton法平方根<br/><code>O(log n) iterations</code>"]
+    end
+
+    subgraph MetaContract["GeoMetadata.sol（メタデータ）"]
+        direction TB
+        COORD["座標フォーマット<br/><code>35.6789N, 139.7274E</code>"]
+        ATTR["属性生成<br/><code>Terrain, Climate, Rarity</code>"]
+        RARITY["レア度スコア算出<br/><code>5段階</code>"]
+    end
+
+    subgraph Output["出力"]
+        TOKENURI["tokenURI<br/><code>data:application/json;base64,...</code>"]
+        OPENSEA["OpenSea互換メタデータ"]
+    end
+
+    %% Standard implementations
+    ERC721 --> MainContract
+    ERC5521 --> MainContract
+    EIP712 --> MainContract
+
+    %% Main contract internal flow
+    MINT --> ENCODE
+    ENCODE --> REF
+    REF --> HYBRID
+
+    %% Contract dependencies
+    MainContract -->|"tokenSVG(params)"| SVGContract
+    MainContract -->|"calculateDistance()"| GeoContract
+    MainContract -->|"buildDescription() / buildAttributes()"| MetaContract
+
+    %% SVG internal flow
+    LUT --> WAVE
+    WAVE --> RENDER
+
+    %% Geo internal flow
+    TAYLOR --> DIST
+    DIST --> SQRT
+
+    %% Meta internal flow
+    COORD --> ATTR
+    ATTR --> RARITY
+
+    %% Final output
+    SVGContract -->|"SVG string"| TOKENURI
+    MetaContract -->|"JSON attributes"| TOKENURI
+    GeoContract -->|"distance (m)"| MetaContract
+    TOKENURI --> OPENSEA
+
+    %% Styling
+    classDef standard fill:#E3F2FD,stroke:#1976D2,stroke-width:2px
+    classDef main fill:#FFF8E1,stroke:#F57C00,stroke-width:2px
+    classDef svg fill:#E8F5E9,stroke:#388E3C,stroke-width:2px
+    classDef geo fill:#FCE4EC,stroke:#C2185B,stroke-width:2px
+    classDef meta fill:#F3E5F5,stroke:#7B1FA2,stroke-width:2px
+    classDef output fill:#ECEFF1,stroke:#455A64,stroke-width:2px
+
+    class ERC721,ERC5521,EIP712 standard
+    class MINT,ENCODE,REF,HYBRID main
+    class LUT,WAVE,RENDER svg
+    class TAYLOR,DIST,SQRT geo
+    class COORD,ATTR,RARITY meta
+    class TOKENURI,OPENSEA output

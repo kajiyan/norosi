@@ -1,0 +1,24 @@
+node_modules
+dist
+build
+artifacts
+cache
+coverage
+.pnpm-store
+.sst
+.open-next
+.next
+typechain-types
+*.log
+.env
+.env.*
+pnpm-lock.yaml
+
+# Generated, multi-MB base64 font payload bundled into the OG renderer (Issue #184).
+# Source of truth is scripts/og-fonts/build-embedded-fonts.mjs; do not hand-format.
+packages/frontend/src/lib/og/fonts.embedded.json
+
+# Vendored, unmodified third-party 8th Wall engine artifacts (minified / git-lfs).
+# Not ours to format — the minified bundles would fail Prettier's parser, and the
+# proprietary engine must stay byte-for-byte original.
+packages/frontend/public/vendor/

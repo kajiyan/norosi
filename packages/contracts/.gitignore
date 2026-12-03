@@ -1,0 +1,6 @@
+.env
+# Per-network env overlays (.env.polygon, .env.amoy, …) may hold secrets
+# (e.g. an RPC URL with an API key). Gitignore them; commit only .example.
+.env.*
+!.env.example
+!.env.*.example

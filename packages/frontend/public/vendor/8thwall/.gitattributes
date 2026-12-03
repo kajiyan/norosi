@@ -1,0 +1,11 @@
+# git-lfs for the self-hosted 8th Wall engine artifacts (PR-3b).
+# Run `git lfs install` BEFORE adding these files. Vendored layout mirrors the
+# official self-host pattern (one subdir per lib). LICENSE/README/.gitattributes
+# stay as plain text (not matched below). See ./README.md.
+8frame-*.js filter=lfs diff=lfs merge=lfs -text
+xr/*.js filter=lfs diff=lfs merge=lfs -text
+xr/resources/* filter=lfs diff=lfs merge=lfs -text
+xrextras/*.js filter=lfs diff=lfs merge=lfs -text
+xrextras/resources/** filter=lfs diff=lfs merge=lfs -text
+landing-page/*.js filter=lfs diff=lfs merge=lfs -text
+landing-page/resources/** filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,19 @@
+{
+  "network": "amoy",
+  "chainId": 80002,
+  "deployer": "0xCdD95C4542BA0954aC412Fbe243C2a6d128d4E80",
+  "timestamp": "2026-06-05T10:48:37.745Z",
+  "contracts": {
+    "DateTime": "0xcc46A4e032D4ad80e20776cF3Ac6ce6F364a2223",
+    "GeoMath": "0x9280d4356a73C5C34ba859c82790D65D68679Cfb",
+    "GeoMetadata": "0xe5C71d552C567C11859057A58Ee173453D16cF91",
+    "NOROSIFont": "0x9db9dC5CDf0138B94Fa8a96DD70fb067b4cB9413",
+    "Fumi": "0xE6f46AF8C6bB8e359F77185ccC8ad94EbD2989ED",
+    "GeoRelationalNFT": "0xE6039D476D85098A61Fc7aB60aB78439852C5B83"
+  },
+  "authorizedSigner": "0xE7313E4a0fF895e19Ea5cC67AD61a2F0Cb4d3b9C",
+  "royaltyReceiver": "0xCdD95C4542BA0954aC412Fbe243C2a6d128d4E80",
+  "royaltyBps": 250,
+  "creatorFeeEnforcementDecision": null,
+  "blockNumber": 39616622
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <!-- The MapControls drag-loading spinner (night/white variant): 20%-opacity
+       track circle + quarter arc, stroke 3, round cap. xrextras' loading module
+       swaps this in via `xrextras-loading="loadImage: #norosiLoadSpinner"`;
+       ar8EngineTheme re-times the rotation to the app's animate-spin
+       (1s linear) and sizes it 32px to match the map. -->
+  <circle cx="12" cy="12" r="10" stroke="#ffffff" stroke-opacity="0.2" stroke-width="3" />
+  <path d="M12 2a10 10 0 0 1 10 10" stroke="#ffffff" stroke-width="3" stroke-linecap="round" />
+</svg>

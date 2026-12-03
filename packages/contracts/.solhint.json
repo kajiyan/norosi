@@ -1,0 +1,12 @@
+{
+  "extends": "solhint:recommended",
+  "rules": {
+    "compiler-version": ["error", "^0.8.0"],
+    "func-visibility": ["warn", { "ignoreConstructors": true }],
+    "max-line-length": ["error", 120],
+    "quotes": ["error", "double"],
+    "not-rely-on-time": "off",
+    "no-empty-blocks": "warn",
+    "no-console": "off"
+  }
+}

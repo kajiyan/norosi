@@ -1,0 +1,37 @@
+{
+  "name": "@geo-relational-nft/subgraph",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Graph subgraph for GeoRelationalNFT contract",
+  "scripts": {
+    "prepare:amoy": "node scripts/prepare.js amoy",
+    "prepare:polygon": "node scripts/prepare.js polygon",
+    "codegen": "pnpm run prepare:amoy && graph codegen",
+    "build": "pnpm run prepare:amoy && graph build",
+    "codegen:amoy": "pnpm run prepare:amoy && graph codegen",
+    "build:amoy": "pnpm run prepare:amoy && graph build",
+    "deploy:amoy": "pnpm run prepare:amoy && graph deploy --studio norosi-dev",
+    "codegen:polygon": "pnpm run prepare:polygon && graph codegen",
+    "build:polygon": "pnpm run prepare:polygon && graph build",
+    "deploy:polygon": "pnpm run prepare:polygon && graph deploy --studio norosi",
+    "auth": "bash -c 'source .env && graph auth --studio $GRAPH_STUDIO_DEPLOY_KEY'",
+    "deploy:amoy:full": "pnpm run auth && pnpm run codegen:amoy && pnpm run build:amoy && pnpm run deploy:amoy",
+    "deploy:polygon:full": "pnpm run auth && pnpm run codegen:polygon && pnpm run build:polygon && pnpm run deploy:polygon",
+    "subgraph:health:polygon": "node scripts/health-check.mjs polygon",
+    "subgraph:health:amoy": "node scripts/health-check.mjs amoy",
+    "test:scripts": "node --test \"scripts/__tests__/**/*.test.mjs\"",
+    "test": "pnpm run prepare:amoy && graph test",
+    "clean": "rm -rf build generated node_modules subgraph.yaml",
+    "copy-abi": "cp ../contracts/artifacts/contracts/GeoRelationalNFT.sol/GeoRelationalNFT.json abis/"
+  },
+  "dependencies": {
+    "@graphprotocol/graph-cli": "^0.68.0",
+    "@graphprotocol/graph-ts": "^0.31.0"
+  },
+  "devDependencies": {
+    "assemblyscript": "0.19.23",
+    "dotenv-cli": "^7.4.2",
+    "matchstick-as": "^0.5.0",
+    "mustache": "^4.2.0"
+  }
+}

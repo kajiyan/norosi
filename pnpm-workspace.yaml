@@ -1,0 +1,43 @@
+packages:
+  - packages/*
+
+# pnpm dependency overrides — single source of truth for the whole monorepo.
+# (Workspace overrides live here, NOT in package.json: YAML lets us document the
+# intent, and pnpm 10 reads top-level `overrides` here. A workspace `overrides`
+# block REPLACES any package.json one, so all overrides must stay in this file.)
+overrides:
+  # typescript-eslint version unification (migrated from package.json `pnpm.overrides`)
+  typescript-eslint: ^8.60.0
+  '@typescript-eslint/eslint-plugin': ^8.60.0
+  '@typescript-eslint/parser': ^8.60.0
+  '@typescript-eslint/utils': ^8.60.0
+  '@typescript-eslint/type-utils': ^8.60.0
+
+  # Issue #176 — frontend production-graph security floors (verified 2026-06-03 against
+  # the live npm registry + GHSA advisories). SCOPED entries avoid breaking other parts
+  # of the monorepo; see docs/security/dependency-audit-2026-06.md for the full rationale.
+  'onnxruntime-web>protobufjs': ^7.5.6 # SCOPED → 7.6.2. Subgraph keeps protobufjs 6.11.4 (graph-cli's ipfs-http-client@55 hard-needs 6.x)
+  'anymatch>picomatch': ^2.3.2 # SCOPED → 2.3.2. Leaves the separate picomatch 4.0.3 (dev tooling) untouched
+  '@metamask/utils>lodash': ^4.18.1 # SCOPED → 4.18.1 (NOT 4.18.0: ReferenceError regression). Surgical to the prod path
+  fast-xml-parser: 5.7.3 # EXACT, AWS-blessed. Clears the 5.7.0 floor; pulls fast-xml-builder 1.2.0 (off the AWS path)
+  h3: ^1.15.9 # → 1.15.11. unjs h3 (NOT h3-js). Floor raised to 1.15.9; caret caps <2 (avoids the 2.0-rc line)
+  defu: ^6.1.5 # → 6.1.7
+  hono: ^4.12.18 # → 4.12.23
+  jws: ^3.2.3 # → 3.2.3. Stays 3.x (jsonwebtoken@9 needs it)
+  preact: ^10.27.3 # → 10.29.2. Overrides the Base/Coinbase exact 10.24.2 pin — requires the manual wallet test
+  socket.io-parser: ^4.2.6 # → 4.2.6 (CVE-2026-33151)
+
+# node-hid: HID backend for @nomicfoundation/hardhat-ledger (Issue #153 Ledger
+# Mainnet deploy). Ships N-API prebuilt binaries, so this is a fast prebuilt
+# fetch, not a native compile. Only loaded when LEDGER_ACCOUNT is set.
+onlyBuiltDependencies:
+  - node-hid
+
+ignoredBuiltDependencies:
+  - esbuild
+  - keccak
+  - secp256k1
+  # usb: pulled transitively by the Ledger toolchain but NOT required — node-hid
+  # uses the HIDAPI backend, not libusb. Left unbuilt on purpose (building it
+  # needs libudev on Linux/CI). Silences the pnpm "ignored build scripts" warning.
+  - usb

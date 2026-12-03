@@ -1,0 +1,19 @@
+{
+  "network": "polygon",
+  "chainId": 137,
+  "deployer": "0x19C5a9f8F64E220593fCAD5D68E497c26062daAA",
+  "timestamp": "2026-06-08T08:41:51.697Z",
+  "contracts": {
+    "DateTime": "0x515D9B61e9e52e96A4F650fe0E0E4190Da328a34",
+    "GeoMath": "0x11Ed33597188848F5198D633c070609b26938d5D",
+    "GeoMetadata": "0x32C7B9b4f70A96524Eeb8ebBFA6a0d0e2058C9FB",
+    "NOROSIFont": "0x0e03c6527914276ad6E269AC1c97Fae645B8cC92",
+    "Fumi": "0x137b0C2FC151deAdEDad0AF81d22aD736194bEE3",
+    "GeoRelationalNFT": "0xCD33d337b5f25f417689E2aB249125DaB8AD90C8"
+  },
+  "authorizedSigner": "0x7575b1A1Ac059328Fc57537baa9D33CAF0EBF59A",
+  "royaltyReceiver": "0xaF3f27c7A825f5Cf9A3f8cA718028D8D7789aC24",
+  "royaltyBps": 250,
+  "creatorFeeEnforcementDecision": "no-enforce",
+  "blockNumber": 88135415
+}
