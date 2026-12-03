@@ -56,6 +56,8 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
     onKeyUp: userOnKeyUp,
     onClick: userOnClick,
     onSelect: userOnSelect,
+    onCopy: userOnCopy,
+    onCut: userOnCut,
     ...forwardTextareaProps
   } = textareaProps ?? {};
 
@@ -85,18 +87,9 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
   const ignoreThrottledUpdateRef = useRef(false);
   const [displayedText, setDisplayedText] = useState(wrap.renderedText);
 
-  // 共有 refs（4 hook + coordinator が参照する可変フラグ群）
+  // 共有 refs（input / composition hook + coordinator + W1 が参照する可変フラグ）
   const refs = useGenkouyoushiInputRefs();
-  const {
-    isComposingRef,
-    handledByBeforeInputRef,
-    awaitingNativeInputRef,
-    skipNextSyncRef,
-    processedByKeydownRef,
-    lastDeleteKeyRef,
-    keydownSelStartRef,
-    keydownSelEndRef,
-  } = refs;
+  const { isComposingRef, skipNextSyncRef } = refs;
 
   // Initialize caret handling first
   const {
@@ -125,7 +118,7 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
   });
 
   // Initialize input handling
-  const { handleBeforeInput, handleInput } = useInputHandling({
+  const { handleBeforeInput, handleInput, handleCopy, handleCut } = useInputHandling({
     manualText,
     setManualText,
     setDisplayedText,
@@ -136,6 +129,8 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
     coordinator,
     userOnBeforeInput,
     userOnInput,
+    userOnCopy,
+    userOnCut,
   });
 
   // Initialize composition handling
@@ -147,7 +142,6 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
       updateCaret,
       textareaRef,
       isComposingRef,
-      skipNextSyncRef,
       ignoreThrottledUpdateRef,
       coordinator,
       userOnCompositionStart,
@@ -157,19 +151,9 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
 
   // Initialize keyboard handling
   const { handleKeyDown, handleKeyUp, handleClick, handleSelect } = useKeyboardHandling({
-    manualText,
-    setManualText,
-    setDisplayedText,
     updateCaret,
     textareaRef,
-    isComposingRef,
-    processedByKeydownRef,
-    handledByBeforeInputRef,
-    awaitingNativeInputRef,
-    skipNextSyncRef,
-    lastDeleteKeyRef,
-    keydownSelStartRef,
-    keydownSelEndRef,
+    refs,
     coordinator,
     userOnKeyDown,
     userOnKeyUp,
@@ -216,9 +200,16 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
     [coordinator, handleBlur, userOnBlur],
   );
 
-  // Textarea value sync effect
+  // W1: state → DOM 同期（mount 時のシード・親 value のリセット・ハンドラ更新後の確認）。
+  // 編集ハンドラの DOM 差分同期（applyDomEdit）は「編集前 DOM === rendered(manualText)」を
+  // 前提にするため、不一致なら常に DOM を state に合わせる（textarea は value/defaultValue を
+  // 持たず、ここがシードの唯一の経路）。書かないのは composition 中と iOS coordinator の
+  // 不可侵 phase（settling / timedOut / pendingNormalize）のみ。
+  // 毎レンダー走る追加同期（旧 W2）は置かない — startless composition 中のレンダーで
+  // marked text を潰すため。manualText が変わる時だけ動けば十分。
   useIsomorphicLayoutEffect(() => {
-    if (!textareaRef.current) return;
+    const el = textareaRef.current;
+    if (!el) return;
 
     if (isComposingRef.current) return;
 
@@ -230,57 +221,12 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
       return;
     }
 
-    if (awaitingNativeInputRef.current || handledByBeforeInputRef.current) {
-      return;
-    }
-
-    const domManual = getManualFromRendered(textareaRef.current.value, GENKOUYOUSHI_GRID.cols);
-    if (domManual !== manualText) {
-      return;
-    }
-
     const newValue = wrap.renderedText;
-    if (textareaRef.current.value !== newValue) {
-      textareaRef.current.value = newValue;
+    if (el.value !== newValue) {
+      el.value = newValue;
     }
     setDisplayedText(newValue);
-  }, [
-    wrap.renderedText,
-    manualText,
-    isComposingRef,
-    skipNextSyncRef,
-    awaitingNativeInputRef,
-    handledByBeforeInputRef,
-    coordinator,
-  ]);
-
-  // Additional sync check effect
-  useIsomorphicLayoutEffect(() => {
-    if (!textareaRef.current || isComposingRef.current) return;
-
-    // iOS composition-safe: W1 が skipNextSyncRef を消費した後でも W2 が書かないよう明示ガード
-    if (coordinator.isBlockingDomSync()) return;
-
-    if (skipNextSyncRef.current) {
-      return;
-    }
-
-    if (awaitingNativeInputRef.current || handledByBeforeInputRef.current) {
-      return;
-    }
-
-    const currentDOMValue = textareaRef.current.value;
-    const expectedValue = wrap.renderedText;
-
-    const domManual = getManualFromRendered(currentDOMValue, GENKOUYOUSHI_GRID.cols);
-    if (domManual !== manualText) {
-      return;
-    }
-
-    if (currentDOMValue !== expectedValue) {
-      textareaRef.current.value = expectedValue;
-    }
-  });
+  }, [wrap.renderedText, manualText, isComposingRef, skipNextSyncRef, coordinator]);
 
   // Setup debug utilities
   useEffect(() => {
@@ -369,8 +315,8 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
         {!displayOnly && (
           /* native maxLength は付けない: UTF-16 単位の native 上限はセル数と一致しない
              （auto-break 改行の水増しで ~49 マスから遮断・結合絵文字は半分で停止）。
-             54 セル / 54 units 上限は capManualForIdle（clampManualToGrid — W5/W10/W4/
-             Android 同期と reconcile の安全点）が担う */
+             54 セル / 54 units 上限は clampManualToGrid（W5 の capManualForIdle・W10/W4 の
+             applyDomEdit・iOS reconcile の安全点）が担う */
           <textarea
             ref={textareaRef}
             className="genkouyoushi__textarea"
@@ -385,6 +331,8 @@ export const Genkouyoushi: React.FC<GenkouyoushiProps> = ({
             onKeyUp={handleKeyUp}
             onClick={handleClick}
             onSelect={handleSelect}
+            onCopy={handleCopy}
+            onCut={handleCut}
             {...forwardTextareaProps}
           />
         )}

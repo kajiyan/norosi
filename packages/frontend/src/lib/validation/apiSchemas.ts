@@ -87,8 +87,6 @@ export const h3ValuesSchema = z.object({
   h3r12: h3Index,
 });
 
-export type H3ValuesSchema = z.infer<typeof h3ValuesSchema>;
-
 // ============================================================================
 // Signature Response Schema
 // ============================================================================
@@ -108,13 +106,17 @@ export const signatureResponseSchema = z.object({
   /** Weather-based color index (0-13) */
   computedColorIndex: z.number().int().min(0).max(13),
 
-  /** Source of the color index (experiment_static = #169 condition B) */
-  colorIndexSource: z.enum(['api', 'cache', 'seasonal_default', 'experiment_static']),
+  /**
+   * Source of the color index. Since 2026-11-18 the server signs only 'api' ('cache' is gone,
+   * 'seasonal_default' is refused with a 503); every value stays accepted so that a page still
+   * open against a rolled-back server can mint.
+   */
+  colorIndexSource: z.enum(['api', 'cache', 'seasonal_default']),
 
   /** Computed elevation in meters */
   computedElevation: z.number(),
 
-  /** Source of the elevation */
+  /** Source of the elevation ('cache' and 'default' are no longer signed; see colorIndexSource) */
   elevationSource: z.enum(['gsi', 'open-meteo', 'cache', 'default']),
 
   /** Pre-scaled latitude as string for BigInt parsing */
@@ -144,79 +146,6 @@ export const signatureResponseSchema = z.object({
 });
 
 export type SignatureResponseSchema = z.infer<typeof signatureResponseSchema>;
-
-// ============================================================================
-// Error Response Schema
-// ============================================================================
-
-/**
- * Schema for error responses from the signature API.
- */
-export const errorResponseSchema = z.object({
-  /** Error code from SecureErrorHandler */
-  error: z.string(),
-
-  /** Human-readable error message */
-  message: z.string(),
-
-  /** Additional validation details */
-  details: z.array(z.string()).optional(),
-
-  /** Response timestamp */
-  timestamp: z.string(),
-
-  /** Request ID for debugging */
-  requestId: z.string(),
-
-  /** Retry-after seconds (for rate limiting) */
-  retryAfter: z.number().int().positive().optional(),
-});
-
-export type ErrorResponseSchema = z.infer<typeof errorResponseSchema>;
-
-// ============================================================================
-// Request Schemas
-// ============================================================================
-
-/**
- * Base request schema for signature API.
- */
-export const signatureRequestBaseSchema = z.object({
-  /** User's wallet address */
-  address: ethereumAddress,
-
-  /** GPS latitude in degrees (-90 to 90) */
-  latitude: z.number().min(-90).max(90),
-
-  /** GPS longitude in degrees (-180 to 180) */
-  longitude: z.number().min(-180).max(180),
-
-  /** User's message (max 54 chars) */
-  text: z.string().min(1).max(54),
-
-  /** Experiment #169 research condition (optional; only 'B' triggers static mint on staging) */
-  experimentCondition: z.string().optional(),
-});
-
-/**
- * Extended request schema for chain mint.
- */
-export const signatureRequestChainSchema = signatureRequestBaseSchema.extend({
-  /**
-   * Contract address of the referenced parent token. Issue #226: the
-   * contract's _extractSingleSelfParent (#59 policy E) accepts EXACTLY one
-   * reference, and it must be the NOROSI contract itself. The self-address
-   * constraint is env-dependent and enforced in /api/signature, not here.
-   */
-  refAddresses: z.array(ethereumAddress).length(1),
-
-  /**
-   * Token ID being referenced — exactly one (#226), canonical decimal
-   * uint256 string (#303: rejects non-numeric, negative, leading-zero,
-   * and > 2^256−1 values).
-   */
-  refTokenIds: z.array(uint256DecimalString).length(1),
-});
 
 // ============================================================================
 // Parse Functions (with discriminated union return types)
@@ -250,32 +179,6 @@ export function parseSignatureResponse(data: unknown): ParseResult<SignatureResp
     : { success: false, error: result.error };
 }
 
-/**
- * Safely parse and validate an error response.
- *
- * @param data - Raw data from JSON.parse or response.json()
- * @returns Discriminated union with typed data or error
- */
-export function parseErrorResponse(data: unknown): ParseResult<ErrorResponseSchema> {
-  const result = errorResponseSchema.safeParse(data);
-  return result.success
-    ? { success: true, data: result.data }
-    : { success: false, error: result.error };
-}
-
-/**
- * Safely parse and validate H3 values.
- *
- * @param data - Raw H3 values object
- * @returns Discriminated union with typed data or error
- */
-export function parseH3Values(data: unknown): ParseResult<H3ValuesSchema> {
-  const result = h3ValuesSchema.safeParse(data);
-  return result.success
-    ? { success: true, data: result.data }
-    : { success: false, error: result.error };
-}
-
 // ============================================================================
 // Validation Utilities
 // ============================================================================
@@ -293,14 +196,4 @@ export function formatZodError(error: z.ZodError): string {
       return `${path}${issue.message}`;
     })
     .join('; ');
-}
-
-/**
- * Check if a value is a valid signature response without parsing.
- *
- * @param data - Data to validate
- * @returns true if valid, false otherwise
- */
-export function isValidSignatureResponse(data: unknown): data is SignatureResponseSchema {
-  return signatureResponseSchema.safeParse(data).success;
 }

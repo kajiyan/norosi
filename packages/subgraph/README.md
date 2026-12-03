@@ -64,8 +64,8 @@ Network settings are managed via JSON config files + Mustache templating. Edit t
 ```json
 {
   "network": "polygon-amoy",
-  "address": "0xE6039D476D85098A61Fc7aB60aB78439852C5B83",
-  "startBlock": 39616622
+  "address": "0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0",
+  "startBlock": 52641152
 }
 ```
 
@@ -83,19 +83,20 @@ Network settings are managed via JSON config files + Mustache templating. Edit t
 
 **Current Deployments:**
 
-> **V4.1 (2026-06-05)** — key-compromise redeploy. The V4.0 owner key `0x113E…F22eC` was compromised; all contracts were redeployed under a fresh owner (`0xCdD9…`) and signer (`0xE731…`). V4.0 (`0x2D9a…BBA0`) is DEPRECATED — do not use or send funds.
+> **V5.0 (2026-11-12)** — the Mainnet V2 code on Amoy (Issue #426). The 65 tokens of V4.1 were re-minted 1:1 into it; V4.1 (`0xE603…5B83`) is paused.
 
-- **Amoy (Polygon zkEVM Testnet)**:
-  - **Contract**: `0xE6039D476D85098A61Fc7aB60aB78439852C5B83` (V4.1 - key-compromise redeploy of V4.0; Issue #153 Phase 1: owner/authorizedSigner separation, Ownable2Step, EOA-only signer)
-  - **Subgraph**: republished against the V4.1 contract as the clean-account slug **`norosi-dev`** (`v4.1`, dev cut over 2026-06-09; **`v4.2`** = #207 data-integrity fixes, cut over 2026-06-11). The old `…/112389/geo-relational-nft-amoy/v4.0` endpoint (compromised account) is DEPRECATED.
-  - **Query Endpoint**: `https://api.studio.thegraph.com/query/1754823/norosi-dev/v4.2`
-  - **Start Block**: `39616622`
+- **Amoy (Polygon PoS testnet)**:
+  - **Contract**: `0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0` (V5.0 — weather icons drawn as paths, swappable renderer; events and the two functions this subgraph calls are unchanged from V4.1)
+  - **Subgraph**: slug **`norosi-dev`**, **`v5.0`** = re-pointed to V5.0 + the #416 schema cleanup (dev cut over 2026-11-12). Studio **archives the previous version** once a new one is deployed (the delay is not documented: `v4.1` answers "Not found", `v4.2` was still answering right after the v5.0 deploy) — so deploy only together with the `SUBGRAPH_URL` switch.
+  - **Query Endpoint**: `https://api.studio.thegraph.com/query/1754823/norosi-dev/v5.0`
+  - **Start Block**: `52641152`
+  - Previous V4.1 contract: `0xE6039D476D85098A61Fc7aB60aB78439852C5B83` (startBlock `39616622`, key-compromise redeploy of V4.0, 2026-06-05; paused 2026-11-12)
   - DEPRECATED V4.0 contract: `0x2D9a01dA93BE573B573067927391be597090BBA0` (startBlock `39393199`, owner key `0x113E971Bf59b8c7F3C276EBf97dd7646D97F22eC` compromised — do not use)
   - Previous V3.9 contract: `0xB8b9F718Ba34B8352b04B754f72291745bf22098` (startBlock `39051876`, Issue #57: EIP-712 mint signature deadline / domain version `"3"`)
   - Previous V3.8.2 contract: `0x906E1b423bB1A81594FAab6A500bDc07e19C1221` (startBlock `38986443`, Issue #58)
   - Previous V3.8.1 contract: `0x9df637a81dD50e183EEF69a123B2998098DA3970` (startBlock `38978553`, Issue #56)
   - Previous V3.8.0 contract: `0xCF3C96a9a7080c5d8bBA706250681A9d27573847` (startBlock `33148577`)
-- **Polygon Mainnet**: studio slug **`norosi`** — **v1.1.0 live** (#207 fixes), **published to The Graph decentralized network** (Arbitrum One, 2026-06-11, Subgraph ID `GkF3coLZH8K8ecJMgEgygN35iWqMCa3HT8r15UoqY4FB`). Prod queries go through the gateway (`https://gateway.thegraph.com/api/<API_KEY>/subgraphs/id/<SUBGRAPH_ID>`, domain-restricted key); the Studio endpoint `https://api.studio.thegraph.com/query/1754823/norosi/v1.1.0` remains as dev/rollback (contract `0xCD33d337b5f25f417689E2aB249125DaB8AD90C8`, startBlock `88135415`). New versions: Studio deploy + on-chain "Publish new version" (owner Ledger signs on Arbitrum One); the gateway URL is version-independent so no frontend redeploy. Version convention: `norosi` follows production releases (v1.x), `norosi-dev` follows the internal test cycle (v4.x) — independent lines. For the production rollback procedure (gateway republish vs. Studio-pinned `SUBGRAPH_URL` revert), see the consolidated [rollback playbook](../infra/ROLLBACK.md).
+- **Polygon Mainnet**: studio slug **`norosi`** — **v2.0.0** (V2 contract `0x9041a95B7257597eF046E9e9a9fE81CB00F07452`, startBlock `97602982`; deployment `QmbBa1Hao2ikNnz58QjAfc2znXVfjDenSywiM5d6zMTFAp`), **published to The Graph decentralized network** (Arbitrum One, 2026-11-20, Subgraph ID `GkF3coLZH8K8ecJMgEgygN35iWqMCa3HT8r15UoqY4FB`, unchanged since v1.1.0). Prod queries go through the gateway (`https://gateway.thegraph.com/api/<API_KEY>/subgraphs/id/<SUBGRAPH_ID>`, domain-restricted key, `Origin: https://norosi.xyz`). Studio does not index Polygon (since 2026-11-05): a Studio deploy only stores a version for publishing, its Studio query URL never answers, and only independent Indexers serve the published versions — the gateway answers from the newest version an Indexer has synced to near the head (ROLLBACK.md §3.4). The V1 version v1.1.0 (contract `0xCD33d337b5f25f417689E2aB249125DaB8AD90C8`, startBlock `88135415`) is deployment `QmYJFiv46mRDXbwP3Qrkqv3Fg4S96LqMMK8FJDiyer6GkG`. New versions: Studio deploy + on-chain "Publish new version" (owner Ledger signs on Arbitrum One); the gateway URL is version-independent so no frontend redeploy. Version convention: `norosi` follows production releases (v1.x for the V1 contract, v2.x for V2), `norosi-dev` follows the internal test cycle (v4.x, v5.x) — independent lines. For the production rollback procedure (gateway republish vs. a deployment-pinned `SUBGRAPH_URL`), see the consolidated [rollback playbook](../infra/ROLLBACK.md).
 
 ### 3. Code Generation
 
@@ -180,7 +181,7 @@ deploy, so a broken/lagging subgraph blocks the release.
 
 ```bash
 # Amoy (Studio URL — no Origin/key required)
-SUBGRAPH_QUERY_URL='https://api.studio.thegraph.com/query/1754823/norosi-dev/v4.2' \
+SUBGRAPH_QUERY_URL='https://api.studio.thegraph.com/query/1754823/norosi-dev/v5.0' \
   pnpm subgraph:health:amoy
 
 # Polygon (gateway URL — Origin auto-sent; add an RPC for the lag check)
@@ -577,6 +578,24 @@ Additional attributes (elevation, colorIndex, tree, generation, treeIndex) are r
 > Note: the subgraph **schema/mapping** version is tracked here. V3.9, V4.0 and V4.1 are
 > contract redeploys with **no schema change** — the subgraph was simply re-pointed
 > to the new `GeoRelationalNFT` address + startBlock (see "Current Deployments" above).
+
+#### v5.0 (Amoy, 2026-11-12) / v2.0.0 (Polygon, 2026-11-20) — V2 contract re-point (#426) + #416 cleanup
+
+- **Re-pointed**: Amoy `GeoRelationalNFT` V5.0 (`0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0`, startBlock `52641152`) — the Mainnet V2 code. Polygon v2.0.0: `GeoRelationalNFT` V2 (`0x9041a95B7257597eF046E9e9a9fE81CB00F07452`, startBlock `97602982`), deployment `QmbBa1Hao2ikNnz58QjAfc2znXVfjDenSywiM5d6zMTFAp`, published on Arbitrum One 2026-11-20. No mapping change was needed for V2: the seven handled events and the two called functions (`decodeTokenId`, `tokenTreeIndex`) are identical.
+- **Removed** (schema change, #416; full reindex, no grafting): the V3.1 distance records nothing reads any more —
+  - the `DistanceRecord` entity (query fields `distanceRecord` / `distanceRecords`);
+  - `Tree.distanceRecords` and `Tree.totalDistanceToMaxGen`.
+
+  A query that uses any of them is rejected by the new version — in the selection, in a filter (`distanceRecords_: {…}`, `totalDistanceToMaxGen_gt`, …) or in `orderBy: totalDistanceToMaxGen`.
+
+  What to use instead:
+  - `DistanceRecord.distance` → `TokenReference.distance` of the token's reference to its parent (`token.referringTo`, one entry per relayed token).
+  - `DistanceRecord.cumulativeDistance` (a token's distance from its root, along its own branch) → no longer stored. Add up `distance` while following `referringTo { distance toToken { … } }` to the root: nest the selection once per generation (`Token.generation` is the depth), or make one request per generation.
+  - `Tree.totalDistanceToMaxGen` → no longer stored, and nothing replaces it one-to-one. It was the branch distance above for the most recently relayed token of the tree's deepest generation: find those tokens with `tokens(where: { tree: $tree, generation: $maxGeneration })` and compute it as above.
+
+  The distances the app uses are unchanged: `Token.totalDistance`, `Token.maxChildDistance` and `TokenReference.distance`.
+
+- **Changed**: `handleReferenceCreated` no longer writes `DistanceRecord` or `Tree`. `Tree.maxGeneration` is unaffected — the mint handler already wrote the same value first. Every other handler, entity and field is unchanged.
 
 #### v4.2 (Amoy) / v1.1.0 (Polygon) — #207 data-integrity release (2026-06-11)
 

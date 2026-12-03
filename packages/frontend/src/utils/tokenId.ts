@@ -45,3 +45,15 @@ export function tokenIdToGraphBytesHex(tokenId: bigint): string {
 
   return '0x' + bytes.join('');
 }
+
+/**
+ * Inverse of {@link tokenIdToGraphBytesHex}: a Graph `Bytes` id (little-endian
+ * hex) → decimal tokenId string, or null if `hex` is not `0x`-prefixed bytes.
+ * Extra high-order zero bytes (Graph's two's-complement sign byte, the 8-byte
+ * pad) do not change the value.
+ */
+export function graphBytesHexToTokenId(hex: string): string | null {
+  if (!/^0x(?:[0-9a-fA-F]{2})+$/.test(hex)) return null;
+  const bigEndian = hex.slice(2).match(/../g)!.reverse().join('');
+  return BigInt('0x' + bigEndian).toString();
+}

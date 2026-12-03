@@ -4,13 +4,16 @@
  * Optimized for MAP_VISUALIZATION requirements:
  * - H3Cell entity with efficient joins
  * - TokenReference for ERC-5521 relationships
- * - DistanceRecord with cumulative distance calculation
- * - Tree entity with cached totalDistance
+ * - Tree entity with token count and deepest generation
  *
  * Performance targets:
  * - Viewport query: <50ms for 15,000 tokens
  * - External ref fetch: <200ms per batch
- * - Zero eth_calls (100% event-based)
+ *
+ * Contract calls: handleFumiMinted makes two per mint (decodeTokenId, tokenTreeIndex) for the
+ * fields no event carries — elevation, colorIndex, tree, generation, treeIndex. Every other
+ * handler is event-only. If decodeTokenId reverts, the token is filed under tree 0 /
+ * generation 0 (logged as a warning); Tree.maxGeneration is written from those values.
  */
 
 import { BigInt, Bytes, log } from '@graphprotocol/graph-ts';
@@ -30,7 +33,6 @@ import {
   H3Cell,
   TokenReference,
   Tree,
-  DistanceRecord,
   MintEvent,
   Transfer,
   RefCountUpdate,
@@ -97,7 +99,6 @@ function getOrCreateTree(treeId: BigInt): Tree {
     tree.treeId = treeId;
     tree.totalTokens = BigInt.fromI32(0);
     tree.maxGeneration = BigInt.fromI32(0);
-    tree.totalDistanceToMaxGen = BigInt.fromI32(0);
     tree.firstTokenAt = BigInt.fromI32(0);
     tree.lastTokenAt = BigInt.fromI32(0);
     tree.save();
@@ -383,14 +384,6 @@ export function handleFumiMinted(event: FumiMinted): void {
 }
 
 /**
- * Handle DistanceRecorded event
- *
- * Creates DistanceRecord with cumulative distance calculation
- * Updates Tree's cached totalDistanceToMaxGen
- *
- * Performance: <2ms per record
- */
-/**
  * Recursively update totalDistance for parent token and all ancestors
  * This implements the "descendant distance sum" calculation where tokens closer to root
  * accumulate more distance (sum of all descendant distances).
@@ -441,7 +434,6 @@ function updateParentAndAncestorDistances(parentToken: Token, distanceToChild: B
  *
  * Creates TokenReference entity for each reference relationship
  * Updates parent's totalDistance recursively (sum of all descendant distances)
- * Creates DistanceRecord only for initial references (backward compatibility)
  *
  * Event params:
  * - fromTokenId: The newly minted token (child)
@@ -529,87 +521,6 @@ export function handleReferenceCreated(event: ReferenceCreated): void {
     distance.toString(),
     isInitialReference.toString(),
   ]);
-
-  // Create DistanceRecord only for initial references (backward compatibility with V3.1)
-  // This maintains Tree statistics
-  if (isInitialReference) {
-    const tree = fromToken.treeId;
-    const generation = fromToken.generation;
-
-    // Issue #207: include the child tokenId so sibling branches in the same
-    // generation no longer collide on "{tree}-{generation}" (the old scheme
-    // silently skipped every sibling after the first). Each record now holds
-    // the per-branch cumulative distance along the token's true ancestry.
-    const distIdString =
-      tree.toString() + '-' + generation.toString() + '-' + fromTokenId.toString();
-    const distId = changetype<Bytes>(Bytes.fromUTF8(distIdString));
-
-    let record = DistanceRecord.load(distId);
-    if (!record) {
-      record = new DistanceRecord(distId);
-      const treeIdBytes = changetype<Bytes>(Bytes.fromBigInt(tree));
-      record.tree = treeIdBytes;
-      record.generation = generation;
-      record.distance = distance;
-      record.timestamp = event.block.timestamp;
-      record.blockNumber = event.block.number;
-      record.transactionHash = event.transaction.hash;
-      record.recordedByToken = fromTokenIdBytes;
-
-      // Calculate cumulative distance by following the actual parent branch:
-      // the parent (toTokenId) recorded its own DistanceRecord at its mint
-      // under "{tree}-{generation-1}-{toTokenId}".
-      if (generation.gt(BigInt.fromI32(0))) {
-        const prevGeneration = generation.minus(BigInt.fromI32(1));
-        const prevIdString =
-          tree.toString() + '-' + prevGeneration.toString() + '-' + toTokenId.toString();
-        const prevId = changetype<Bytes>(Bytes.fromUTF8(prevIdString));
-        const prevRecord = DistanceRecord.load(prevId);
-
-        if (prevRecord) {
-          record.previousGeneration = prevRecord.generation;
-          record.previousDistance = prevRecord.distance;
-          record.cumulativeDistance = prevRecord.cumulativeDistance.plus(distance);
-        } else {
-          // Generation-agnostic fallback (kept from the old scheme): covers
-          // parents minted without an initial reference (plain mint), gen-0
-          // roots, and tokens whose decodeTokenId eth_call reverted at mint.
-          log.warning(
-            'DistanceRecord: no parent record {} for child {} (gen {}); cumulative starts at own distance',
-            [prevIdString, fromTokenId.toString(), generation.toString()],
-          );
-          record.previousGeneration = BigInt.fromI32(0);
-          record.previousDistance = BigInt.fromI32(0);
-          record.cumulativeDistance = distance;
-        }
-      } else {
-        record.previousGeneration = BigInt.fromI32(0);
-        record.previousDistance = BigInt.fromI32(0);
-        record.cumulativeDistance = distance;
-      }
-
-      record.save();
-
-      // Update Tree's cached totalDistance if this is the max generation.
-      // Issue #207: with per-branch records, same-generation siblings each
-      // reach this branch (ge() keeps that behavior) — totalDistanceToMaxGen
-      // is last-write-wins among siblings of the deepest generation.
-      let treeEntity = Tree.load(treeIdBytes);
-      if (treeEntity) {
-        if (generation.ge(treeEntity.maxGeneration)) {
-          treeEntity.maxGeneration = generation;
-          treeEntity.totalDistanceToMaxGen = record.cumulativeDistance;
-          treeEntity.save();
-        }
-      }
-
-      log.info('DistanceRecord created (initial ref): tree={}, generation={}, cumulative={}', [
-        tree.toString(),
-        generation.toString(),
-        record.cumulativeDistance.toString(),
-      ]);
-    }
-  }
 }
 
 /**

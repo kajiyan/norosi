@@ -1,0 +1,55 @@
+{
+  "bar": {
+    "navigation": "メインナビゲーション",
+    "tabs": "ナビゲーション",
+    "home": "ホーム",
+    "myCollection": "マイコレクション",
+    "connectWallet": "ウォレットを接続",
+    "light": "のろしを上げる",
+    "mint": "ミントする",
+    "relay": "リレーする"
+  },
+  "header": {
+    "connectWallet": "ウォレットを接続",
+    "switchNetwork": "ネットワークを切り替える",
+    "switch": "切り替え"
+  },
+  "account": {
+    "menu": "アカウントメニュー",
+    "connectedWith": "接続中のウォレット",
+    "viewAccount": "アカウントを見る",
+    "privacy": "プライバシーポリシー",
+    "disconnect": "切断する"
+  },
+  "map": {
+    "showInformation": "NOROSIについて",
+    "switchToMap": "地図に切り替える",
+    "switchToAr": "ARに切り替える"
+  },
+  "toast": {
+    "region": "お知らせ",
+    "type": "{type, select, success {完了} error {エラー} warning {注意} other {お知らせ}}：",
+    "close": "お知らせを閉じる"
+  },
+  "network": {
+    "switchInWallet": "ウォレットでネットワークを切り替えてください。",
+    "switchFailed": "ネットワークを切り替えられませんでした。ウォレットで切り替えてから、もう一度お試しください。"
+  },
+  "metaMaskHandoff": {
+    "waiting": "MetaMask で承認してください。まだ開いていなければ、こちらのボタンからも開けます。",
+    "open": "MetaMask を開く"
+  },
+  "errorBoundary": {
+    "title": "うまく表示できませんでした",
+    "recoverable": "読み込みに手間取っています。多くの場合、少し待つと直ります。",
+    "unexpected": "表示中に予期しないエラーが起きました。",
+    "retryCount": "もう一度（{count}/3）",
+    "tryAgain": "もう一度試す",
+    "reload": "ページを再読み込み",
+    "retryHelp": "もう一度試すと、表示できなかった部分を読み込み直します。3回まで試せます。"
+  },
+  "incident": {
+    "line": "{hasContext, select, yes {{context}：} other {}}エラーID（{source, select, client {端末} other {サーバー}}）：{id}",
+    "copyLabel": "{hasContext, select, yes {エラーID（{context}）をコピー} other {エラーIDをコピー}}"
+  }
+}

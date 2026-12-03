@@ -26,6 +26,7 @@ import {
   expectRateLimitHeaders,
   readJson,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 const mockStoreCheck = jest.fn();
 const mockGenerateNonce = jest.fn();
@@ -198,13 +199,17 @@ describe('GET /api/auth/nonce', () => {
     );
   });
 
-  it('N8: bucket key is "nonce:127.0.0.1" with limit=10, windowMs=60000', async () => {
+  it('N8: bucket key is the hashed nonce:<ip> bucket with limit=10, windowMs=60000', async () => {
     mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE);
     mockGenerateNonce.mockReturnValue('abc');
 
     await GET(request());
 
     expect(mockStoreCheck).toHaveBeenCalledTimes(1);
-    expect(mockStoreCheck).toHaveBeenCalledWith('nonce:127.0.0.1', 10, 60000);
+    expect(mockStoreCheck).toHaveBeenCalledWith(
+      rateLimitStoreKey('AUTH_NONCE_IP', '127.0.0.1'),
+      10,
+      60000,
+    );
   });
 });

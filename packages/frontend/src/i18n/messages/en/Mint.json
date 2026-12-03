@@ -1,0 +1,86 @@
+{
+  "dialog": {
+    "aria": {
+      "titleMint": "Mint a signal",
+      "titleLight": "Light a smoke signal"
+    },
+    "instructions": "You're about to send a signal from your current location. Please enter your message.",
+    "submit": {
+      "mint": "Mint",
+      "light": "Light"
+    }
+  },
+  "relay": {
+    "aria": {
+      "title": "Relay a signal"
+    },
+    "from": "{isSignal, select, yes {Relaying from #<mono>{id}</mono>} other {Relaying from #<mono>{id}</mono>}}",
+    "instructions": "You're about to relay a signal from this location. Enter your message to continue the chain.",
+    "submit": {
+      "mint": "Mint to Relay",
+      "light": "Light to Relay"
+    }
+  },
+  "form": {
+    "aria": {
+      "message": "Message",
+      "submitting": "Submission in progress. The message field is temporarily locked.",
+      "switchNetwork": "Switch network"
+    },
+    "cancel": "Cancel",
+    "switchNetwork": "Switch network",
+    "wrongNetwork": "Switch your wallet to {chain}.",
+    "gasNote": "A small gas fee in POL applies.",
+    "checkTransaction": "Check transaction status"
+  },
+  "privacy": {
+    "onchain": "When you mint, your location, message, and wallet address are published on the Polygon blockchain and can't be removed. <link>Read the Privacy Policy</link>.",
+    "offchain": "When you light a temporary beacon, NOROSI stores the coordinates, message, and any connection you create to another beacon off-chain. The beacon is visible to anyone on the map and automatically stops appearing within 24 hours. <link>Read the Privacy Policy</link>."
+  },
+  "error": {
+    "title": {
+      "failed": "Mint Failed",
+      "auth": "Authentication required",
+      "authUnavailable": "Authentication temporarily unavailable",
+      "mintUnavailable": "Mint temporarily unavailable"
+    },
+    "action": {
+      "reconnect": "Reconnect wallet",
+      "reconnecting": "Reconnecting…",
+      "retryPost": "Retry post",
+      "retrying": "Retrying…",
+      "retryAuth": "Retry authentication",
+      "backToMint": "Back to mint"
+    },
+    "retry": {
+      "waiting": "Retry in {seconds}s.",
+      "ready": "Ready to retry manually.",
+      "waitingAt": "Retry in {seconds}s. Available at <time>{label}</time>.",
+      "readyAt": "Ready to retry manually. Available at <time>{label}</time>."
+    },
+    "incident": {
+      "retryGate": "Retry gate",
+      "currentRequest": "Current mint request"
+    },
+    "body": {
+      "signalRateLimited": "Light posting is temporarily unavailable. Retry manually after the waiting period.",
+      "signalConnectionLost": "Connection interrupted. Retry to confirm whether the Light was posted.",
+      "signalFailed": "{hasDetail, select, yes {{detail}} other {Failed to post signal}}",
+      "signalUnconfirmed": "The post result could not be confirmed. Retry to check the same Light.",
+      "authFailed": "Authentication failed. Please try again.",
+      "unknown": "An unknown error occurred",
+      "mintFailed": "{hasDetail, select, yes {{detail}} other {Mint failed}}",
+      "relayFailed": "{hasDetail, select, yes {{detail}} other {Relay failed}}"
+    }
+  },
+  "success": {
+    "aria": {
+      "title": "Mint successful",
+      "titleMinted": "Mint successful"
+    },
+    "loadingMap": "Loading map...",
+    "mapError": "{detail}",
+    "title": "Your beacon is lit.",
+    "viewNft": "View your NFT"
+  }
+}

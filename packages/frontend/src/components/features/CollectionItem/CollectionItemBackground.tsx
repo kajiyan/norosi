@@ -27,7 +27,6 @@ import { WaveSVG } from '../WaveSVG';
 import type { Token } from '@/types';
 import { getParentData, parseColorIndex } from './utils';
 import { cn } from '@/lib/cn';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
 
 /** IntersectionObserver root margin for pre-loading */
 const VIEWPORT_ROOT_MARGIN = '200px 0px';
@@ -85,23 +84,8 @@ const CollectionItemBackgroundComponent: React.FC<CollectionItemBackgroundProps>
     [renderRef, pauseRef],
   );
 
-  // Experiment #169: in conditions A/B render the NFT graphic statically as the
-  // colorIndex-13 (no-wave) form, independent of provenance (refCount/parent/distance).
-  const { forceStaticGraphic } = useExperimentCondition();
-
   // Compute wave configuration from token data
   const waveConfig = useMemo(() => {
-    if (forceStaticGraphic) {
-      return {
-        tokenId: token.tokenId,
-        colorIndex: 13, // static / no-wave form (matches Fumi.sol .static)
-        referenceColorIndex: undefined,
-        refCount: 0,
-        parentRefCount: 0,
-        hasParent: false,
-      };
-    }
-
     const colorIndex = parseColorIndex(token.colorIndex);
     const refCount = parseInt(token.refCount || '0', 10);
     const parentData = getParentData(token);
@@ -115,14 +99,7 @@ const CollectionItemBackgroundComponent: React.FC<CollectionItemBackgroundProps>
       parentRefCount: parentData?.refCount ?? 0,
       hasParent: totalDistance > 0, // Fumi.sol: totalDistance > 0 = has children (being referenced)
     };
-  }, [
-    forceStaticGraphic,
-    token.tokenId,
-    token.colorIndex,
-    token.refCount,
-    token.totalDistance,
-    token.referringTo,
-  ]);
+  }, [token.tokenId, token.colorIndex, token.refCount, token.totalDistance, token.referringTo]);
 
   return (
     <div

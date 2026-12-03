@@ -11,6 +11,7 @@ import {
   MapCaptureError,
   UnsupportedCaptureOptionError,
   MAPLIBRE_TO_RASTER_ZOOM_OFFSET,
+  TILE_LOGICAL,
 } from '../rasterCapture';
 import type { CaptureOptions } from '../context';
 
@@ -128,6 +129,26 @@ describe('computeTileGrid', () => {
       expect(t.x).toBeLessThan(n);
       expect(t.y).toBeGreaterThanOrEqual(0);
       expect(t.y).toBeLessThan(n);
+    }
+  });
+
+  it.each([
+    ['Collection', 342, 192],
+    ['ItemDetail', 480, 265],
+    ['Mint', 512, 512],
+  ])('covers the whole %s output wherever the centre falls in its tile', (_label, w, h) => {
+    // Sweep the centre across a tile in both axes (z16 tile ≈ 0.0055° at the equator).
+    for (let i = 0; i < 20; i++) {
+      for (let j = 0; j < 20; j++) {
+        const center: [number, number] = [139.7 + i * 0.00027, 35.18 - j * 0.00022];
+        const g = computeTileGrid(baseOptions({ center, width: w, height: h }), 16, 1);
+        const dx = g.tiles.map((t) => t.dxLogical);
+        const dy = g.tiles.map((t) => t.dyLogical);
+        expect(Math.min(...dx)).toBeLessThanOrEqual(0);
+        expect(Math.min(...dy)).toBeLessThanOrEqual(0);
+        expect(Math.max(...dx) + TILE_LOGICAL).toBeGreaterThanOrEqual(w);
+        expect(Math.max(...dy) + TILE_LOGICAL).toBeGreaterThanOrEqual(h);
+      }
     }
   });
 

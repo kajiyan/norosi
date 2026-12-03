@@ -73,21 +73,6 @@ export type CspBucket =
   | 'external'
   | 'unknown';
 
-const VALID_BUCKETS = new Set<CspBucket>([
-  'inline',
-  'eval',
-  'data',
-  'blob',
-  'wallet',
-  'analytics',
-  'rpc',
-  'map',
-  'thegraph',
-  'forbidden',
-  'external',
-  'unknown',
-]);
-
 const MAX_HOST_LEN = 256;
 
 /**
@@ -147,7 +132,7 @@ export function classifyBlockedUri(raw: unknown): { bucket: CspBucket; host?: st
   if (/googletagmanager|google-analytics|analytics\.google/.test(host)) {
     return { bucket: 'analytics', host: clamped };
   }
-  if (/alchemy|polygon-rpc|polygon\.technology|infura/.test(host)) {
+  if (/alchemy|polygon-rpc|polygon\.technology|publicnode|infura/.test(host)) {
     return { bucket: 'rpc', host: clamped };
   }
   if (/openfreemap|cartocdn|openstreetmap/.test(host)) {
@@ -206,4 +191,4 @@ export function emitCspViolation(fields: {
   emitCspMetricRaw({ mode: safeMode, directive: safeDirective, bucket, host });
 }
 
-export { VALID_BUCKETS, VALID_MODES, KNOWN_DIRECTIVES };
+export { VALID_MODES, KNOWN_DIRECTIVES };

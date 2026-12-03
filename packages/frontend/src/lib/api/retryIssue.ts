@@ -149,7 +149,12 @@ function createFallbackUuidV4(): string {
   }
 }
 
-function createClientIncidentId(factory?: () => string): string {
+/**
+ * Exported for PR1B-2b: every producer of client-minted incident IDs must go
+ * through this guard (crypto.randomUUID absent/throwing must never turn
+ * failure handling itself into a failure).
+ */
+export function createClientIncidentId(factory?: () => string): string {
   if (factory !== undefined) {
     try {
       const injected = normalizeUuidV4(factory());

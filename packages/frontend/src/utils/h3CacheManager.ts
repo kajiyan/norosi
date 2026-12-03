@@ -78,28 +78,3 @@ export function cleanupTokenCacheByH3Cells(
 
   return { tokensToKeep, tokensToEvict };
 }
-
-/**
- * Calculate H3 cell overlap ratio
- */
-export function calculateH3Overlap(
-  cells1: { r6: string[]; r8: string[]; r10: string[]; r12: string[] },
-  cells2: { r6: string[]; r8: string[]; r10: string[]; r12: string[] },
-): number {
-  const calculateSetOverlap = (arr1: string[], arr2: string[]): number => {
-    const set1 = new Set(arr1);
-    const set2 = new Set(arr2);
-    const intersection = new Set([...set1].filter((x) => set2.has(x)));
-    const union = new Set([...set1, ...set2]);
-
-    return union.size > 0 ? intersection.size / union.size : 0;
-  };
-
-  const overlapR6 = calculateSetOverlap(cells1.r6, cells2.r6);
-  const overlapR8 = calculateSetOverlap(cells1.r8, cells2.r8);
-  const overlapR10 = calculateSetOverlap(cells1.r10, cells2.r10);
-  const overlapR12 = calculateSetOverlap(cells1.r12, cells2.r12);
-
-  // Average overlap across all resolutions
-  return (overlapR6 + overlapR8 + overlapR10 + overlapR12) / 4;
-}

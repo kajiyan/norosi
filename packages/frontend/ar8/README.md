@@ -3,9 +3,10 @@
 > **Status: migration COMPLETE.** GO decided 2026-07-06, production flipped
 > 2026-07-08 (#283), the **ONNX subsystem was removed** after the flip
 > verified on device, and the route was **renamed back to `/ar`** (its
-> pre-migration URL) — `/ar8` now 308-redirects to `/ar`. Internal names
+> pre-migration URL). The `/ar8` → `/ar` redirect that covered old links was
+> removed in 2026-10; `/ar8` now opens the map like any unknown path. Internal names
 > (this `ar8/` docs dir, `components/features/ar8/`, `ARView8`,
-> `CSP_HEADER_VALUE_AR8`, the `NEXT_PUBLIC_AR8_*` debug flags) intentionally
+> the `NEXT_PUBLIC_AR8_*` debug flags) intentionally
 > KEEP the ar8 lineage — they identify the 8th Wall implementation, not the
 > URL. Historical sections below refer to the route as `/ar8`, which was its
 > URL at the time. See "ONNX removal record" for the ONNX deletion ledger.
@@ -175,11 +176,13 @@ Self-hosting is permitted, but:
 
 - **No COEP / cross-origin isolation** needed → no change to `/ar8` COOP/COEP, and
   no COEP/CORP headers on `/vendor/8thwall/`.
-- The route-scoped `CSP_HEADER_VALUE_AR8` (global superset + `'wasm-unsafe-eval'`)
-  already covers the engine: same-origin `'self'` for the vendored
+- The engine's CSP needs are same-origin `'self'` for the vendored
   scripts/workers/models/fonts, `worker-src 'self' blob:`, WASM via
-  `'wasm-unsafe-eval'`. **Likely one addition: `blob:` in `connect-src`** — added +
-  confirmed via Report-Only when the engine lands (PR-3b), not speculatively here.
+  `'wasm-unsafe-eval'`, and `connect-src data:` for its data:-URI WASM fetch
+  (confirmed via Report-Only at Gate 1; no `blob:` connect was ever flagged).
+  These used to live in a route-scoped `CSP_HEADER_VALUE_AR8`; since Issue #386
+  they are part of the ONE global policy in `cspPolicy.ts` so every route ships
+  identical headers and Map ⇄ AR is a client-side navigation.
 
 ### Engine bring-up plan (PR-3b — needs the artifacts + a real device)
 
@@ -195,7 +198,7 @@ Self-hosting is permitted, but:
    `xrloaded` event (window.XR8 ready) BEFORE creating the `<a-scene>`** (+ a
    `window.XR8` polling safety-net). This is delivery-speed independent — the
    official "scene in the initial DOM" pattern loses the race and throws
-   `Can't find variable: XR8` when self-hosted (validated in `public/ar8-poc/`).
+   `Can't find variable: XR8` when self-hosted (validated on the self-hosted PoC page; tag `ar8-poc-final`).
    Scene — the validated PoC's **full** component set (so `landing-page`
    tap-to-start, loading, runtime-error and sky-coaching activate):
    `<a-scene xrlayers xrextras-loading xrextras-runtime-error landing-page sky-coaching-overlay sky-recenter renderer="colorManagement: true">`
@@ -313,10 +316,10 @@ re-evaluation: if any item flips to a hard NO, stop and keep ONNX / Option C.)
 - **Camera ownership** — on `/ar8`, 8th Wall owns the camera + GL + run loop;
   LocAR's R3F camera mutation does not apply. GPS placement must be rebuilt on
   8th Wall's camera (the hardest unknown — validated **early** in Phase 3).
-- **Redux is not shared across the `/`⇄`/ar8` hard-navigation boundary**
-  (`store.ts` is in-memory, no redux-persist). Within `/ar8`, Redux works
-  normally; cross-boundary state uses the existing **URL re-seed +
-  `sessionStorage` handoff** pattern (`arBoundary.ts`).
+- **Redux survives the `/` ⇄ `/ar` switch** (Issue #386: a client-side
+  navigation; `store.ts` is in-memory, no redux-persist). The Map and AR pages
+  therefore reset what they own on mount (`viewMode`, a stale
+  `arPermissionDenied`); the ONNX-era `sessionStorage` handoffs are gone.
 - **Tap selection** — replace UV→NDC raycasting with the chosen binding's
   picking (A-Frame `raycaster`/`cursor`, or three.js `Raycaster` on the
   `XR8.Threejs` path) → `setSelectedToken` (same-document Redux) →
@@ -403,7 +406,8 @@ question: does the production **smoke shader** render and composite in the 8th W
 
 **The spike** (`src/components/features/ar8/norosiSmoke.ts`): a `norosi-smoke`
 A-Frame component that **reuses the R3F GLSL + `createNorosiUniforms`** from
-`norosiShaders.ts` (no shader rewrite). It builds the geometry / material / mesh with
+`norosiShaders.ts` (no shader rewrite; since 2026-11 that GLSL is the NFT-style ribbon
+shader, and the component gained a `seed` and a distance LOD tick). It builds the geometry / material / mesh with
 **`AFRAME.THREE`** (8frame's three), NOT the app's `three`, to avoid the
 dual-three-instance trap (8frame bundles its own three — the "Multiple instances of
 Three.js" warning). Opt-in via `NEXT_PUBLIC_AR8_NOROSI_DEBUG=1` (default off →
@@ -449,11 +453,11 @@ north-aligned to the engine camera (Gate-3), world tracking via `xrweb`/`xrconfi
 `norosiPlacement.ts` (post-GO: runs by default whenever the engine boots; during the
 PoC it was opt-in via the now-removed `NEXT_PUBLIC_AR8_NFT_DEBUG`) renders the
 **real nearby NFTs** as Norosi in the sky. Each Norosi carries
-the **`norosi-billboard`** component — a faithful port of the production yaw-only
-billboard (`Norosi.tsx` useFrame: `yaw = atan2(camX−worldX, camZ−worldZ)`, yaw-only so the
-tall column never flips). Because the Norosi sits inside the per-frame rotated geo-wrapper,
-the component sets the entity's WORLD yaw (via world matrices) and converts back to a local
-quaternion, so the smoke faces the camera in world space exactly as in /ar.
+the **`norosi-billboard`** component — a yaw-only billboard (`yaw = atan2(camX−worldX,
+camZ−worldZ)`, yaw-only so the tall column never flips), originally ported from the former
+R3F `/ar` Norosi, whose billboard has since been removed. Because the Norosi sits inside the
+per-frame rotated geo-wrapper, the component sets the entity's WORLD yaw (via world matrices)
+and converts back to a local quaternion, so the smoke faces the camera in world space.
 
 **Data path (faithful to `/ar`'s `LocationBased` + `NFTObjects`).** The placement's GPS
 watch seeds Redux (`dispatch(updateGpsPosition)`) — the seam without which `useNearbyNFTs`
@@ -483,11 +487,11 @@ camera + render loop, so instead of `/ar`'s R3F SkyMask UV-raycast (and instead 
 placement runs a **manual `THREE.Raycaster` from the engine camera** (`scene.camera`) through
 the tap point against the placed Norosi (`far = Infinity`, so the km-scale distances real
 NFTs sit at are reachable) — the direct analog of `/ar`'s `useTapSelection`. **Only the
-invisible tap HITBOX counts as a hit**: `norosi-smoke` creates the same second plane
-`/ar`'s `Norosi.tsx` does (0.85w × 0.95h of the LOGICAL smoke body, opacity 0 /
-colorWrite off but `visible` for the raycaster, flagged `NOROSI_TAP_HITBOX_FLAG`) and the
-tap handler skips every other intersection — without this, the sway-padded visual plane
-(1.6× the logical width) and the text mesh made the tappable area much larger than `/ar`'s.
+invisible tap HITBOX counts as a hit**: `norosi-smoke` creates a second plane (as wide
+as the drawn ribbons — `ribbonHitboxWidth`, at least 0.85w — × 0.95h of the LOGICAL smoke body, opacity 0 / colorWrite off but `visible` for
+the raycaster, flagged `NOROSI_TAP_HITBOX_FLAG`) and the tap handler skips every other
+intersection — without this, the padded visual plane (`ribbonPadding`, which adds the blur
+margin) and the text mesh would make the tappable area larger than what is drawn.
 A tap that misses every hitbox **closes the panel** (`setSelectedToken(null)`), matching
 ARView's `onMiss` → detail-panel close; with nothing placed the tap is a no-op, matching
 `useTapSelection`'s early return before `onMiss`. A hit dispatches the SAME
@@ -514,8 +518,8 @@ comparison (which needs the REAL sky visible) and Phase-7 wiring:
   meshes composite into the segmented sky pixels — the same result as `/ar`.
   All `/ar8` materials are unlit (Norosi smoke = GLSL ShaderMaterial, text =
   flat, gpsDebug boxes = `shader: flat`), so dropping the light changes nothing.
-  `public/ar8-poc/` stays as the device-verified byte-fidelity reference (its
-  assets are now referenced only there).
+  The PoC page itself (`public/ar8-poc/`) was removed in 2026-10; its last state
+  is tagged `ar8-poc-final`.
 - **Vendor global CSS neutralized (`vendorCssNeutralizer.ts`).** `xrextras.js`
   (a webpack style-loader bundle) injects an **unlayered** `<style>` at script
   evaluation containing `* { font-family: inherit; box-sizing: inherit; }`. The
@@ -552,9 +556,10 @@ way `/ar` does (tracked in the migration Epic).
 
 **Permission-denied → Map fallback (done).** `/ar`'s pattern is: subsystems only
 dispatch `setArPermissionDenied(true)` + `setViewMode('map')`; a route-level
-effect in the page performs the actual exit (`setPendingViewModeChange('ar','map')`
+effect in the page performs the actual exit (`tracker.track('view_mode_changed')`
 
-- `hardReplace(buildMapPath(coords))` — hard nav for the COOP boundary). `/ar8`
+- `router.replace(buildMapPath(coords))` — a client-side navigation since
+  Issue #386; it was a `hardReplace` for the COOP boundary before). `/ar8`
   now mirrors all three denial sources plus the route-level effect:
 
 * **Geolocation** (`norosiPlacement`): the previously-empty `watchPosition` error
@@ -633,8 +638,10 @@ by browser E2E; Android deferred to post-flip monitoring).
   its `startsWith('/ar')` intentionally matches both AR routes for the AR→Map
   direction (documented in-code).
 - **/ar8 arrival parity**: the page now mirrors `/ar`'s arrival effects —
-  iOS motion-grant sessionStorage rehydration, `view_mode_changed` replay,
-  `useTimingTracker('ar_view')` — and the same in-page chrome (DateTimeStrip,
+  iOS motion-grant sessionStorage rehydration, `view_mode_changed` replay
+  (both handoffs retired by Issue #386: the switch is a client-side navigation,
+  Redux survives it and the event is fired inline), `useTimingTracker('ar_view')`
+  — and the same in-page chrome (DateTimeStrip,
   Info dialog, gated ViewToggle). The coords segment is NOT parsed on the AR
   routes (it is preserved for the Map round-trip; AR GPS always comes from
   live geolocation) — the long-standing `useURLCoordinates` call on `/ar` was
@@ -648,13 +655,16 @@ by browser E2E; Android deferred to post-flip monitoring).
   `from_mode`/`to_mode` stay `'map' | 'ar'`. To surface it as a GA4 dimension
   the container specs need `ar_engine` added to the `view_mode_changed` param
   list + an event-scoped custom dimension (BigQuery captures it regardless).
-- **CSP enforcing (done)**: `/ar8/:path*` now ships `CSP_HEADER_VALUE_AR8` as
-  the ENFORCING `Content-Security-Policy` (the policy ran Report-Only through
-  the whole PoC/Gate-6 device programme with zero real violations after the
-  `connect-src data:` addition), plus the same value re-sent as
-  `Content-Security-Policy-Report-Only` to override the inherited — narrower —
-  global RO policy on this route. The global policy stays Report-Only
-  everywhere else (Issue #137 Phase 1 unchanged). The **release** is then the
+- **CSP enforcing (done, then generalised)**: Phase 7 shipped
+  `CSP_HEADER_VALUE_AR8` as an ENFORCING `Content-Security-Policy` on
+  `/ar8/:path*` only (the policy ran Report-Only through the whole PoC/Gate-6
+  device programme with zero real violations after the `connect-src data:`
+  addition), with a reporting-stripped RO override of the inherited global RO.
+  **Superseded by Issue #386**: the route-scoped block is gone; the two engine
+  deltas are in the global policy and enforce vs Report-Only is a per-stage
+  `CSP_ENFORCE` flag (staging enforces; production flips via a GitHub env
+  variable). Route-scoped headers can't coexist with the Map ⇄ AR soft
+  navigation. The **release** was then the
   `NEXT_PUBLIC_AR_ENGINE=8thwall` flip in the deploy environment (rollback =
   flip back), plus the GTM container re-publish for `ar_engine`
   (`setup-container.mjs` + `setup-ga4-custom-dimensions.mjs` on both specs).

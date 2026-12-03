@@ -144,8 +144,4 @@ export async function clearRateLimit(): Promise<void> {
   await getRateLimitStore().clear();
 }
 
-export async function destroyRateLimit(): Promise<void> {
-  await getRateLimitStore().clear();
-}
-
 export type { RateLimitResult };

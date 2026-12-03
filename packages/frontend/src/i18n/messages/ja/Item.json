@@ -1,0 +1,75 @@
+{
+  "page": {
+    "loading": "NFTを読み込み中……",
+    "error": {
+      "title": "エラー",
+      "body": "NFTを読み込めませんでした。もう一度お試しください。"
+    },
+    "notFound": {
+      "title": "NFTが見つかりません",
+      "body": "NFTが見つかりませんでした（トークンID：{tokenId}）。",
+      "back": "ホームに戻る"
+    },
+    "indexing": {
+      "title": "のろしが上がりつつあります。",
+      "body": "チェーンには記録済みです。まもなくこのページに表示されます。",
+      "status": "数秒ごとに確認しています",
+      "stalled": "時間がかかっています。ページを再読み込みして確認してください。"
+    }
+  },
+  "tree": {
+    "link": "Tree #{treeId}",
+    "aria": {
+      "index": "このつながりの最新番号：{index}（上限{max}）"
+    }
+  },
+  "links": {
+    "map": "地図で見る",
+    "history": "つながりをたどる",
+    "openSea": "OpenSeaで見る",
+    "aria": {
+      "nav": "関連リンク"
+    }
+  },
+  "tokenInfo": {
+    "addToMetaMask": "MetaMaskに追加",
+    "contractAddress": "コントラクトアドレス",
+    "tokenId": "トークンID",
+    "copied": {
+      "contractAddress": "コントラクトアドレスをコピーしました。",
+      "tokenId": "トークンIDをコピーしました。"
+    },
+    "copyFailed": "コピーできませんでした。文字を選択して、手動でコピーしてください。",
+    "aria": {
+      "section": "トークンのコントラクト情報",
+      "copyContractAddress": "コントラクトアドレスをコピー",
+      "copyTokenId": "トークンIDをコピー"
+    }
+  },
+  "metaMask": {
+    "added": "MetaMaskにNFTを追加しました。",
+    "manualFallback": "MetaMaskにNFTを追加できませんでした。下のコントラクトアドレスとトークンIDを使って、手動でインポートできます。",
+    "switchIncomplete": "ネットワークの切り替えが完了していません。MetaMaskのネットワークが{chain}になっていることを確認してから、もう一度お試しください。",
+    "addNetwork": "先にMetaMaskに{chain}ネットワークを追加してから、もう一度お試しください。",
+    "requestPending": "MetaMaskに、すでにリクエストが表示されています。拡張機能を開いて続けてください。",
+    "notOwned": "MetaMaskでインポートできるのは、選択中のアカウントが所有しているNFTだけです。MetaMaskでアカウントを切り替えて、もう一度お試しください。",
+    "ownershipUnverified": "MetaMaskで所有権を確認できませんでした。ネットワークが{chain}になっているか確かめて、もう一度お試しください。"
+  },
+  "activity": {
+    "title": "アクティビティ",
+    "loading": "アクティビティを読み込み中……",
+    "error": "アクティビティを読み込めませんでした。",
+    "empty": "アクティビティはありません",
+    "minted": "ミント",
+    "mintedTo": "{address}へ",
+    "transferred": "転送"
+  },
+  "referredBy": {
+    "aria": {
+      "previous": "前へ",
+      "next": "次へ",
+      "history": "つながりをたどる",
+      "details": "NFTの詳細を見る"
+    }
+  }
+}

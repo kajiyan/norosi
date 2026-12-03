@@ -99,7 +99,10 @@ describe('cspMetrics', () => {
       ['https://www.googletagmanager.com/gtm.js', 'analytics'],
       ['https://region1.google-analytics.com/g', 'analytics'],
       ['https://polygon-amoy.g.alchemy.com/v2/key', 'rpc'],
+      ['https://polygon-amoy-bor-rpc.publicnode.com', 'rpc'],
+      // Retired in 2026-07 and no longer allowed: a stray request is still an RPC report.
       ['https://rpc-amoy.polygon.technology', 'rpc'],
+      ['https://polygon-rpc.com', 'rpc'],
       ['https://tiles.openfreemap.org/styles/positron', 'map'],
       ['https://basemaps.cartocdn.com/x', 'map'],
       ['https://api.studio.thegraph.com/x', 'thegraph'],

@@ -127,16 +127,11 @@
   white-space: nowrap;
 }
 
-/* Marquee animation - paused by default */
-.history-marquee-track--animated {
-  animation: msgMarquee var(--msg-ad) linear infinite;
-  animation-play-state: paused;
-  will-change: transform;
-}
-
-/* Running state - animation plays when visible */
+/* Animated only while on screen. Off screen there is no animation and no layer at all —
+   not just paused: WebKit keeps an animated element's backing store even off screen. */
 .history-marquee-track--animated.history-marquee-track--visible {
-  animation-play-state: running;
+  animation: msgMarquee var(--msg-ad) linear infinite;
+  will-change: transform;
 }
 
 /* Marquee unit (single text span) */
@@ -148,29 +143,6 @@
 
 /* Center wrapper for tags */
 .history-center-wrapper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* ============================================
-   HistoryList Styles
-   ============================================ */
-
-/* List container */
-.history-list {
-  background-color: var(--history-color-white);
-  width: 100%;
-  height: var(--history-container-height);
-  display: flex;
-  align-items: center;
-  border-bottom: 1px solid var(--history-color-stone-500);
-}
-
-/* Item container within list */
-.history-list__item {
-  flex: 1;
-  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -204,6 +176,13 @@
   width: 100%;
   height: 100%;
   scroll-snap-type: y mandatory;
+}
+
+/* Bottom inset below the lowest row (e.g. under the floating Bar). snap-align end keeps the
+   very bottom a snap position, so Gen 0 can always settle above the Bar. */
+.history-grid__inset {
+  flex-shrink: 0;
+  scroll-snap-align: end;
 }
 
 /* Hide scrollbar for grid */
@@ -252,16 +231,6 @@
 /* Single item row - center alignment */
 .history-row--single {
   justify-content: center;
-}
-
-/* Row item container */
-.history-row__item {
-  flex-shrink: 0;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  scroll-snap-align: start;
 }
 
 /* Slide style for Swiper */
@@ -422,7 +391,8 @@
    Accessibility: Reduced Motion
    ============================================ */
 @media (prefers-reduced-motion: reduce) {
-  .history-marquee-track--animated {
+  .history-marquee-track--animated.history-marquee-track--visible {
     animation: none;
+    will-change: auto;
   }
 }

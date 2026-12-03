@@ -4,18 +4,14 @@ pragma solidity ^0.8.24;
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/extensions/ERC721Enumerable.sol";
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
-import "@openzeppelin/contracts/utils/Base64.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {IERC2981} from "@openzeppelin/contracts/interfaces/IERC2981.sol";
-import "@openzeppelin/contracts/utils/Strings.sol";
-import {LibString} from "solady/src/utils/LibString.sol";
 import "./interfaces/IERC5521.sol";
 import "./interfaces/IERC4906.sol";
-import "./interfaces/IFumi.sol";
 import "./interfaces/IGeoMetadata.sol";
 import "./libraries/SSTORE2.sol";
 import "./libraries/SafeExternalCall.sol";
@@ -24,12 +20,28 @@ import "./interfaces/IGeoMath.sol";
 /// @title GeoRelationalNFT: ERC-721 + ERC-5521 Geo-location NFT
 /// @notice NFT that encodes geographic coordinates and relationships in tokenId
 /// @dev Uses decimal encoding (quadrant × 10^20 + |lat| × 10^10 + |lon|) and ERC-5521 for referential relationships.
-/// @dev NOROSI implements an **outbound-only ERC-5521 dialect**. Self-contract
-///      references are mint-time immutable (Issue #59). External cross-contract
-///      inbound notification (`setNodeReferredExternal`) is intentionally
-///      unsupported and always reverts with `ExternalNotificationUnsupported`
-///      (Issue #112). External references can still be recorded as outbound
-///      edges via `setNodeReferring` / `setNode`.
+/// @dev ERC-5521 (Referable NFT): NOROSI implements the specification's `IERC_5521` interface
+///      (`setNode`, `referringOf`, `referredOf`, `createdTimestampOf`, the `UpdateNode` event) and
+///      answers true to its ERC-165 id, 0x74342b55. Within that interface NOROSI applies its own
+///      rules, which make the reference graph a forest of relay trees:
+///      - every token has at most one parent in this contract, fixed at mint;
+///        `setNode` can afterwards only set references to tokens of OTHER contracts;
+///      - a root mint emits no `UpdateNode`; a relay mint emits it for the new token only. The
+///        parent's change is announced by `ReferenceCreated` / `RefCountUpdated` instead,
+///        because an `UpdateNode` for the parent would carry its whole child list and make
+///        mint gas grow with it.
+///      The specification's second interface, `TargetContract` — other contracts writing
+///      "token X refers to yours" into this contract through `setNodeReferredExternal` — is
+///      deliberately NOT implemented: the call is unauthenticated by design in the
+///      spec, and the relay graph must only contain relays. `supportsInterface` answers false to
+///      its id (0x40997a20), so spec-compliant contracts skip the notification and can still
+///      refer to NOROSI tokens on their own side; a direct call reverts
+///      `ExternalNotificationUnsupported`.
+///      The cost of that answer: the specification's reference implementation uses the same
+///      id as the gate for FORWARDED reads, so a contract built on it cannot read this
+///      contract through its own `referringOf(norosi, id)` (it reverts "target contract not
+///      supported"). Reads made directly on this contract follow the specification. Answering
+///      true instead would oblige this contract to accept the notifications it refuses.
 contract GeoRelationalNFT is
     ERC721,
     ERC721Enumerable,
@@ -59,24 +71,21 @@ contract GeoRelationalNFT is
     // Authorization errors
     error NotOwnerNorApproved();
     error InvalidSignature();
-    /// @dev Issue #57: the EIP-712 signature passed its `deadline`. The
-    ///      supplied deadline value is included to aid client-side
-    ///      debugging / wallet UX (mirrors OpenZeppelin's
-    ///      `ERC2612ExpiredSignature(uint256 deadline)` shape).
+    /// @dev The EIP-712 signature passed its `deadline`. The supplied deadline
+    ///      value is included to help the caller diagnose the failure (mirrors
+    ///      OpenZeppelin's `ERC2612ExpiredSignature(uint256 deadline)` shape).
     error ExpiredSignature(uint256 deadline);
 
     // ERC-5521 reference errors
-    /// @dev Thrown when ANY reference is not self-contract (name kept for ABI compatibility)
+    /// @dev Thrown when the single mint reference names a contract other than this one
     error FirstReferenceMustBeSelf();
-    /// @dev Issue #59: mintWithChain requires exactly one self-contract parent
-    ///      (refAddresses.length == 1 && refTokenIds.length == 1). Replaces the
-    ///      old `NoReferencesProvided` (length == 0 case) and explicitly catches
-    ///      multi-parent attempts.
+    /// @dev mintWithChain requires exactly one parent in this contract
+    ///      (refAddresses.length == 1 && refTokenIds.length == 1); thrown for zero
+    ///      references and for several.
     error MintRefMustBeSingle();
-    /// @dev Issue #59: self-contract reference is immutable post-mint. Any
+    /// @dev The self-contract reference is immutable post-mint. Any
     ///      attempt to add/remove/replace a self-contract entry via
-    ///      setNodeReferring/setNodeReferred is rejected. Replaces the old
-    ///      `InitialReferenceCannotBeRemoved` semantics with full immutability.
+    ///      setNodeReferring/setNodeReferred is rejected.
     error SelfContractReferenceImmutable();
 
     // External contract errors
@@ -84,17 +93,17 @@ contract GeoRelationalNFT is
     error NoERC165Support();
     error ExternalTokenNotFound();
     error TooManyReferences();
-    /// @dev Issue #112: NOROSI does not implement ERC-5521 TargetContract
+    /// @dev NOROSI does not implement ERC-5521 TargetContract
     ///      cross-contract inbound notification. `setNodeReferredExternal`
-    ///      remains in the public ABI to satisfy IERC5521's `override`
-    ///      contract obligation, but it never accepts any payload.
+    ///      exists with the specification's signature so that a direct call
+    ///      fails with a named reason, but it never accepts any payload.
     ///      External references are recorded as outbound edges only, via
-    ///      `setNodeReferring` / `setNode` (Issue #59 codified policy E).
+    ///      `setNodeReferring` / `setNode`.
     error ExternalNotificationUnsupported();
 
-    /// @notice Reverted when a zero or invalid address is passed for authorizedSigner.
-    /// @dev    Issue #151 — owner and authorizedSigner are physically separate wallets;
-    ///         setting authorizedSigner to address(0) would brick all mint signature flow.
+    /// @notice Reverted when the zero address is passed for authorizedSigner.
+    /// @dev    authorizedSigner is a role separate from owner(); setting it to address(0)
+    ///         would make every signed mint fail.
     error InvalidAuthorizedSigner();
 
     /// @notice Reverted when constructor or setAuthorizedSigner is called with a
@@ -106,20 +115,43 @@ contract GeoRelationalNFT is
     error AuthorizedSignerNotEOA();
 
     /// @notice Reverted by renounceOwnership(): renouncing is permanently disabled.
-    /// @dev    Issue #153 hardening. An ownerless contract would freeze
-    ///         setAuthorizedSigner (no warm-key rotation on compromise) and lock
+    /// @dev    An ownerless contract would freeze
+    ///         setAuthorizedSigner (no signer rotation on key compromise) and lock
     ///         mint / pause forever. Hand off ownership via the two-step
     ///         Ownable2Step transferOwnership + acceptOwnership flow instead.
     error RenounceDisabled();
 
+    /// @notice Reverted by setRenderer() / lockRenderer() once the renderer has been locked.
+    /// @dev    `lockRenderer()` is one-way: after it, tokenURI / contractURI are
+    ///         produced by the same renderer contract forever.
+    error RendererIsLocked();
+
+    /// @notice Reverted when the proposed renderer fails its dry run: it must render the first
+    ///         minted token (`tokenView(tokenByIndex(0))`; a blank token while nothing is
+    ///         minted, as in the constructor) through `tokenURI` and answer `contractURI()`,
+    ///         each with a non-empty string. Running out of gas in the dry run reverts with
+    ///         this error too.
+    /// @dev    Catches the "pasted the wrong address" mistake (another contract — Fumi,
+    ///         GeoMath, another GeoRelationalNFT, this contract itself) and a renderer wired to
+    ///         the wrong Fumi / icons, either of which would otherwise make every tokenURI
+    ///         revert — permanently, if `lockRenderer()` followed.
+    error InvalidRenderer();
+
+    /// @notice Reverted when the distance contract given to the constructor does not answer a
+    ///         known question correctly.
+    /// @dev    `geoMath` is immutable and is called by every relay mint: a wrong address would
+    ///         let root mints through and make every relay revert, with a redeploy as the only
+    ///         fix. See `_requireGeoMath`.
+    error InvalidGeoMath();
+
     /// @notice Reverted when address(0) is passed as the ERC-2981 royalty receiver.
-    /// @dev    Issue #187. The royalty receiver is an explicit treasury/Safe address,
+    /// @dev    The royalty receiver is an explicit treasury/Safe address,
     ///         deliberately NOT defaulted to owner(); a zero receiver is rejected on
     ///         both construction and setDefaultRoyalty.
     error InvalidRoyaltyReceiver();
 
     /// @notice Reverted when the ERC-2981 royalty fraction exceeds the 10000 bps denominator.
-    /// @dev    Issue #187. Basis points, denominator 10000 (so the max is 100%).
+    /// @dev    Basis points, denominator 10000 (so the max is 100%).
     error RoyaltyFractionTooHigh();
 
     // =========================
@@ -155,8 +187,9 @@ contract GeoRelationalNFT is
     /// @param newUniqueRefCount The new unique referrer count value
     event UniqueRefCountUpdated(uint256 indexed tokenId, uint256 newUniqueRefCount);
 
-    /// @notice Emitted when a reference relationship is created between tokens
-    /// @dev Provides per-token distance data for Subgraph indexing
+    /// @notice Emitted on a relay mint, for the reference from the new token to its parent
+    /// @dev Carries the distance of each reference; storage keeps only each parent's
+    ///      maximum (`totalDistanceOf`).
     /// @param fromTokenId The child token ID (newly minted token)
     /// @param toTokenId The parent token ID (referenced token)
     /// @param distance The distance in meters between the two tokens
@@ -168,23 +201,35 @@ contract GeoRelationalNFT is
         bool isInitialReference
     );
 
-    /// @notice Emitted when the authorized signer (backend warm key) is rotated.
-    /// @dev    Issue #151. previousSigner is address(0) on the constructor's
+    /// @notice Emitted when the authorized signer is rotated.
+    /// @dev    previousSigner is address(0) on the constructor's
     ///         initial set. Only the contract owner can trigger this event.
     /// @param previousSigner The address that was authorized before this update
     /// @param newSigner      The address authorized to produce mint signatures
     event AuthorizedSignerUpdated(address indexed previousSigner, address indexed newSigner);
 
     /// @notice Emitted when the ERC-2981 default royalty (receiver + bps) is set or rotated.
-    /// @dev    Issue #187. `previousReceiver` is `address(0)` on the constructor's initial
-    ///         set — mirroring AuthorizedSignerUpdated(0x0, …) so the prod admin-event
-    ///         poller treats the genesis emit as baseline (not a rotation). An owner
-    ///         rotation to the identical (receiver, fractionBps) is a silent no-op and
-    ///         emits nothing.
+    /// @dev    `previousReceiver` is `address(0)` on the constructor's initial set —
+    ///         mirroring AuthorizedSignerUpdated(0x0, …) — which tells it apart from a
+    ///         rotation. An owner rotation to the identical (receiver, fractionBps) is a
+    ///         silent no-op and emits nothing.
     /// @param previousReceiver The royalty payout recipient before this update (0x0 at genesis)
     /// @param newReceiver      The royalty payout recipient after this update
     /// @param fractionBps      The royalty fraction in basis points (denominator 10000)
     event RoyaltyUpdated(address indexed previousReceiver, address indexed newReceiver, uint96 fractionBps);
+
+    /// @notice Emitted when the metadata renderer is set (constructor) or replaced (setRenderer).
+    /// @dev    `previousRenderer` is `address(0)` on the constructor's initial set,
+    ///         mirroring AuthorizedSignerUpdated / RoyaltyUpdated.
+    /// @param previousRenderer The renderer before this update (0x0 at genesis)
+    /// @param newRenderer      The IGeoMetadata contract that now builds tokenURI / contractURI
+    event RendererUpdated(address indexed previousRenderer, address indexed newRenderer);
+
+    /// @notice Emitted once, when the renderer is permanently locked.
+    event RendererLocked();
+
+    /// @notice ERC-7572: contract-level metadata changed (emitted with every renderer update).
+    event ContractURIUpdated();
 
     // =========================
     // Constants
@@ -204,34 +249,54 @@ contract GeoRelationalNFT is
     // TokenId encoding: quadrant × 10^20 + |latitude| × 10^10 + |longitude|
     uint256 private constant LAT_MULTIPLIER = 1e10;
     uint256 private constant QUADRANT_MULTIPLIER = 1e20;
-    uint256 private constant EXTERNAL_CALL_GAS_LIMIT = 15000;
-    uint256 private constant MAX_COPY_BYTES = 512;
+    /// @dev Budget for the ERC-5521 reads this contract forwards to OTHER contracts
+    ///      (`referringOf` / `referredOf` / `createdTimestampOf` for an external address).
+    ///      Sized so that the ERC-5521 reference implementation can answer for a token with a
+    ///      handful of references. Still bounded, so a hostile target cannot burn a
+    ///      caller's whole budget.
+    uint256 private constant EXTERNAL_READ_GAS_LIMIT = 100_000;
+    uint256 private constant EXTERNAL_READ_MAX_BYTES = 4096;
+    /// @dev Budget for decoding what the other contract answered. Decoding costs gas for what
+    ///      the bytes EXPAND to, not for their size: 4,096 bytes whose inner-array offsets all
+    ///      point at one array decode into ~3,700 words and cost over a million gas. An honest
+    ///      answer of that size decodes for under 45,000 (measured: 41 contracts with no ids,
+    ///      the costliest honest shape); anything past this budget is treated as no answer.
+    uint256 private constant EXTERNAL_DECODE_GAS_LIMIT = 100_000;
+    /// @dev Budget for asking another contract "does this token exist?" (`ownerOf`). ONE
+    ///      budget and one piece of code (`_externalTokenExists`) for both places that ask:
+    ///      `isReferenceValid`, and the check `setNode` / `setNodeReferring` run before
+    ///      recording an external reference. Both ask about ERC-165 first, so both find the
+    ///      target in the same state (a proxy's implementation is already loaded) and a token
+    ///      reported valid is one the write check accepts. A plain ERC-721 answers in about
+    ///      2,600 gas; collections that store one owner per minted batch (ERC721A-style) need
+    ///      6,800 already for the token after the first of its batch. 15,000 answers for
+    ///      tokens up to four places into a batch, behind a proxy or not. What stays outside
+    ///      this contract's control is which storage the transaction has already read: a
+    ///      write naming several tokens of one batch, or sent with an access list, can record
+    ///      a token this budget would not reach on its own. The call is a STATICCALL to a
+    ///      contract the caller named, so a hostile target can only make that caller's own
+    ///      transaction dearer, by at most this much per token.
+    uint256 private constant OWNER_PROBE_GAS_LIMIT = 15_000;
     uint256 private constant MAX_REFERENCES = 100;
     /// @dev EIP-165 mandates `supportsInterface` returns within 30,000 gas
     ///      (https://eips.ethereum.org/EIPS/eip-165 — "This function must
     ///      return a bool and use at most 30,000 gas"). Setting the spec
     ///      upper bound here eliminates false-negatives on spec-compliant
-    ///      heavy implementations (Issue #112).
+    ///      heavy implementations.
     uint256 private constant ERC165_CHECK_GAS = 30000;
-
-    /// @dev DoS-hardening cap on untrusted external `ownerOf` probes during
-    ///      reference validation. Intentionally kept low — a well-formed
-    ///      ERC-721 `ownerOf` is a cheap SLOAD + return, and a low cap
-    ///      defuses gas-burn / infinite-loop attackers (Issue #112).
-    uint256 private constant EXTERNAL_OWNER_OF_GAS = 5000;
 
     // =========================
     // EIP-712 Type Hashes
     // =========================
-    /// @dev Type hash for signedMint. Issue #57 added the trailing
-    ///      `uint256 deadline` field to bound the signature's replay window.
+    /// @dev Type hash for signedMint. The trailing
+    ///      `uint256 deadline` field bounds the signature's replay window.
     bytes32 private constant MINT_TYPEHASH =
         keccak256(
             // solhint-disable-next-line max-line-length
             "Mint(address to,int256 latitude,int256 longitude,int256 elevation,uint256 colorIndex,string message,string h3r6,string h3r8,string h3r10,string h3r12,uint256 nonce,uint256 deadline)"
         );
-    /// @dev Type hash for signedMintWithChain. Issue #57 added the trailing
-    ///      `uint256 deadline` field to bound the signature's replay window.
+    /// @dev Type hash for signedMintWithChain. The trailing
+    ///      `uint256 deadline` field bounds the signature's replay window.
     bytes32 private constant MINT_WITH_CHAIN_TYPEHASH =
         keccak256(
             // solhint-disable-next-line max-line-length
@@ -259,12 +324,9 @@ contract GeoRelationalNFT is
     }
 
     /// @dev Mint with chain parameters (to avoid stack too deep).
-    /// @notice Issue #59 structural rewrite: the previous `(address[] refAddresses,
-    ///         uint256[] refTokenIds)` pair is replaced by a single `parentTokenId`,
-    ///         reflecting policy E (each minted NOROSI token has exactly one
-    ///         self-contract parent — forest of trees). Generic multi-parent
-    ///         machinery has been retired from the mint path; external references
-    ///         are added post-mint via setNodeReferring (external-only) instead.
+    /// @notice A single `parentTokenId`: each token minted with a chain has exactly one
+    ///         self-contract parent (forest of trees). External references are added
+    ///         post-mint via setNodeReferring (external-only).
     struct MintWithChainParams {
         address to;
         uint256 parentTokenId;
@@ -284,7 +346,7 @@ contract GeoRelationalNFT is
         string h3r12; // Resolution 12: ~0.01km hexagons (building-level, precise location)
     }
 
-    /// @dev Issue #57: EIP-712 verification inputs for `signedMintWithChain`,
+    /// @dev EIP-712 verification inputs for `signedMintWithChain`,
     ///      packed into a memory struct so the verification helper takes a
     ///      single memory pointer instead of 10+ individual scalar args. This
     ///      keeps Yul under the 17-slot stack budget when the 11-arg
@@ -306,9 +368,9 @@ contract GeoRelationalNFT is
     // =========================
     // State Variables
     // =========================
-    /// @dev Tree counter for tree/generation tracking (packed with reserved slot)
+    /// @dev Tree counter for tree/generation tracking (shares a storage slot with _reserved)
     uint128 private _tree;
-    /// @dev Reserved for future use (packed with _tree in same storage slot)
+    /// @dev Unused, always 0 (shares a storage slot with _tree)
     uint128 private _reserved;
 
     /// @dev Tree and generation for each token (coordinates are encoded in tokenId)
@@ -317,19 +379,18 @@ contract GeoRelationalNFT is
     mapping(uint256 => int256) private _tokenElevations;
     mapping(uint256 => uint256) private _tokenColorIndexes;
 
-    /// @dev Initial base tokenId for each token, OFFSET BY +1 (Issue #113).
+    /// @dev Initial base tokenId for each token, OFFSET BY +1.
     ///      Storage encoding: `_initialBaseTokenId[tokenId] = parentTokenId + 1`
     ///      for child tokens minted via `mintWithChain`; the mapping default `0`
     ///      means "no mint-time self edge" (root tokens minted via `mint`).
-    ///      This disambiguates the previous collision where `0` could mean
-    ///      either "unset" or "parent is tokenId 0" (the legitimate
-    ///      (0,0)-coordinate root). The offset is contract-private and not
+    ///      The offset keeps `0` from meaning both "unset" and "parent is tokenId 0"
+    ///      (the legitimate (0,0)-coordinate root). The offset is contract-private and not
     ///      exposed in any ABI; readers MUST decode via `stored - 1`.
     mapping(uint256 => uint256) private _initialBaseTokenId;
 
     /// @dev Maximum distance to any direct child (for SVG display)
     /// Stores the longest distance from this token to any of its direct children
-    /// Used to distinguish tokens with descendants vs without (same generation problem)
+    /// Used to distinguish tokens with descendants vs without
     mapping(uint256 => uint256) private _maxChildDistance;
 
     /// @dev ERC-5521 reference relationships
@@ -365,91 +426,79 @@ contract GeoRelationalNFT is
     mapping(uint256 => uint256) private _treeCounter;
     mapping(uint256 => uint256) public tokenTreeIndex;
 
-    /// @dev Fumi contract for SVG generation
-    IFumi private immutable fumi;
     /// @dev GeoMath contract for distance calculations
     IGeoMath private immutable geoMath;
-    /// @dev GeoMetadata contract for metadata formatting
-    IGeoMetadata private immutable geoMetadata;
 
-    /// @dev Pre-computed base URL for external_url (e.g., "https://norosi.xyz/item/amoy/0x776c.../")
-    string private _externalUrlBase;
+    /// @notice The IGeoMetadata contract that builds tokenURI / contractURI.
+    /// @dev    The owner can replace the renderer (`setRenderer`) until `lockRenderer()`
+    ///         freezes it, so a fault in the on-chain rendering (corrupt icon data, say) can
+    ///         be fixed. Only presentation is swappable — ownership, mint and reference state
+    ///         live in this contract and are untouched by a swap.
+    address public renderer;
+    /// @notice True once `lockRenderer()` has been called; the renderer can never change again.
+    /// @dev    Packed with `renderer` (address[20B] + bool[1B]).
+    bool public rendererLocked;
 
-    /// @notice Backend signature server's wallet. Allowed to produce mint signatures.
-    /// @dev    Issue #151. Distinct from `owner()` so the warm signing key has no
-    ///         admin powers. Owner-only rotation via `setAuthorizedSigner`. Zero
-    ///         address rejected on both construction and rotation.
+    /// @notice The account whose EIP-712 signature authorizes signedMint / signedMintWithChain.
+    /// @dev    The signer attests the signed mint values (location, elevation, colorIndex,
+    ///         message, H3 cells); this contract does not verify them beyond its range checks.
+    ///         A role separate from `owner()`, so the signing key needs no admin powers (the
+    ///         owner's address is not rejected). Owner-only rotation via `setAuthorizedSigner`.
+    ///         Zero address rejected on both construction and rotation.
     address public authorizedSigner;
 
-    /// @notice ERC-2981 default royalty recipient (collection-wide). Issue #187.
+    /// @notice ERC-2981 default royalty recipient (collection-wide).
     /// @dev    Packed with `royaltyFractionBps` into one storage slot
     ///         (address[20B] + uint96[12B] = 32B). SIGNALING only — ERC-2981 does
-    ///         not enforce payment (#188). Deliberately NOT defaulted to owner():
+    ///         not enforce payment. Deliberately NOT defaulted to owner():
     ///         the receiver is an explicit constructor arg (a treasury/Safe).
     address public royaltyReceiver;
     /// @notice ERC-2981 royalty fraction in basis points (250 = 2.5%). Denominator 10000.
-    /// @dev    Issue #187. Owner-rotatable via setDefaultRoyalty.
+    /// @dev    Owner-rotatable via setDefaultRoyalty.
     uint96 public royaltyFractionBps;
 
     // =========================
     // Constructor
     // =========================
     /// @notice Initialize the GeoRelationalNFT contract with required external contracts
-    /// @param _fumi Address of the Fumi contract for SVG generation
     /// @param _geoMath Address of the GeoMath contract for distance calculations
-    /// @param _geoMetadata Address of the GeoMetadata contract for metadata formatting
-    /// @param chainName_ Chain name for external URL (e.g., "amoy", "polygon")
-    /// @param _initialAuthorizedSigner Backend signer wallet (Issue #151). Must be
-    ///        distinct from the deployer in production so the warm signing key has no
-    ///        owner powers; for tests / Amoy dev, passing the deployer is allowed.
-    /// @param _royaltyReceiver ERC-2981 default royalty recipient (Issue #187). An
+    /// @param renderer_ Address of the initial IGeoMetadata renderer (must be a deployed contract)
+    /// @param _initialAuthorizedSigner Initial `authorizedSigner`: a non-zero EOA. Should be
+    ///        distinct from the deployer so the signing key has no owner powers (not
+    ///        enforced).
+    /// @param _royaltyReceiver ERC-2981 default royalty recipient. An
     ///        explicit treasury/Safe address — NOT owner(). Zero address rejected.
     /// @param _royaltyFractionBps ERC-2981 default royalty in basis points (250 = 2.5%,
     ///        denominator 10000). Must be <= 10000.
     constructor(
-        address _fumi,
         address _geoMath,
-        address _geoMetadata,
-        string memory chainName_,
+        address renderer_,
         address _initialAuthorizedSigner,
         address _royaltyReceiver,
         uint96 _royaltyFractionBps
     ) ERC721("NOROSI", "NOROSI") Ownable(msg.sender) EIP712("NOROSI", "3") {
-        if (_fumi == address(0)) revert InvalidAddress();
         if (_geoMath == address(0)) revert InvalidAddress();
-        if (_geoMetadata == address(0)) revert InvalidAddress();
+        _requireGeoMath(_geoMath);
         if (_initialAuthorizedSigner == address(0)) revert InvalidAuthorizedSigner();
         if (_initialAuthorizedSigner.code.length != 0) revert AuthorizedSignerNotEOA();
-        fumi = IFumi(_fumi);
         geoMath = IGeoMath(_geoMath);
-        geoMetadata = IGeoMetadata(_geoMetadata);
         authorizedSigner = _initialAuthorizedSigner;
         emit AuthorizedSignerUpdated(address(0), _initialAuthorizedSigner);
-        _externalUrlBase = string(
-            abi.encodePacked(
-                "https://norosi.xyz/item/",
-                chainName_,
-                "/",
-                Strings.toHexString(uint160(address(this)), 20),
-                "/"
-            )
-        );
-        // Issue #187: set the ERC-2981 default royalty (emits RoyaltyUpdated).
+        _setRenderer(renderer_);
+        // Set the ERC-2981 default royalty (emits RoyaltyUpdated).
         _setDefaultRoyalty(_royaltyReceiver, _royaltyFractionBps);
     }
 
     /// @notice Rotate the wallet whose EIP-712 signature is accepted for mint authorization.
     /// @dev    Owner-only. Zero address rejected. Emits AuthorizedSignerUpdated. After
     ///         this call, signatures from the previous wallet are rejected on-chain
-    ///         immediately (no race window). See packages/infra/DEPLOYMENT.md →
-    ///         "Signer rotation" for the full ops runbook.
-    /// @param newSigner The new backend signer wallet
+    ///         immediately (no race window).
+    /// @param newSigner The new authorized signer (an EOA)
     function setAuthorizedSigner(address newSigner) external onlyOwner {
         if (newSigner == address(0)) revert InvalidAuthorizedSigner();
         address previous = authorizedSigner;
-        // Idempotent no-op: a rotation to the current value emits no event so
-        // subgraph / ops monitors that count AuthorizedSignerUpdated as a
-        // rotation signal don't see a phantom rotation. Run this BEFORE the
+        // Idempotent no-op: a rotation to the current value emits no event, so
+        // every AuthorizedSignerUpdated marks a real change. Run this BEFORE the
         // EOA code-length check — the existing authorizedSigner storage value
         // was already EOA-validated at its own set time, so a no-op rotation
         // doesn't need to re-pay EXTCODESIZE.
@@ -462,9 +511,9 @@ contract GeoRelationalNFT is
         emit AuthorizedSignerUpdated(previous, newSigner);
     }
 
-    /// @notice Renouncing ownership is permanently disabled (Issue #153 hardening).
+    /// @notice Renouncing ownership is permanently disabled.
     /// @dev    Overrides Ownable/Ownable2Step renounceOwnership to always revert.
-    ///         An ownerless contract would freeze setAuthorizedSigner (no warm-key
+    ///         An ownerless contract would freeze setAuthorizedSigner (no signer
     ///         rotation) and lock mint / pause forever. Hand off ownership via the
     ///         two-step Ownable2Step transferOwnership + acceptOwnership flow.
     ///         `pendingOwner()` / `acceptOwnership()` / the two-step
@@ -475,32 +524,125 @@ contract GeoRelationalNFT is
     }
 
     // =========================
-    // Royalty (ERC-2981) — Issue #187
+    // Renderer (swappable until locked)
+    // =========================
+    /// @notice Replace the contract that builds tokenURI / contractURI (owner-only).
+    /// @dev    Reverts RendererIsLocked after `lockRenderer()`, NotAContract when `newRenderer`
+    ///         has no code, InvalidRenderer when a dry run of `tokenURI` or `contractURI()`
+    ///         reverts or returns nothing. Emits RendererUpdated plus the two refresh signals
+    ///         marketplaces listen for: EIP-4906 BatchMetadataUpdate over the whole id range
+    ///         and ERC-7572 ContractURIUpdated.
+    ///         The dry run renders the first minted token (`tokenByIndex(0)`), or a blank
+    ///         TokenView (all zero, empty message) while nothing is minted. It proves the
+    ///         renderer and what it depends on are wired together; it does NOT prove every
+    ///         live token renders. Before calling, run the candidate against every live token
+    ///         off-chain: `IGeoMetadata(candidate).tokenURI(tokenView(id))` for each id.
+    ///         Gas: the dry run draws one full image on-chain — about 2.7 million gas for the
+    ///         stock renderer and a short first token, up to about 7 million for the fullest
+    ///         one — so do not send the transaction with a hand-picked low gas limit. A dry
+    ///         run that runs out of gas is reported as InvalidRenderer too: check the gas
+    ///         limit before suspecting the renderer.
+    ///         Calling it with the current renderer changes nothing: no dry run, no
+    ///         RendererUpdated — it only re-emits the two refresh signals (e.g. after the
+    ///         collection images change). That stays possible after `lockRenderer()`.
+    /// @param newRenderer The new IGeoMetadata implementation
+    function setRenderer(address newRenderer) external onlyOwner {
+        if (rendererLocked && newRenderer != renderer) revert RendererIsLocked();
+        _setRenderer(newRenderer);
+    }
+
+    /// @notice Permanently freeze the current renderer (owner-only, irreversible).
+    /// @dev    Check every token's tokenURI immediately before calling — there is no undo.
+    ///         Afterwards `setRenderer` accepts only the renderer that is set, which re-emits
+    ///         the marketplace refresh signals and changes nothing.
+    function lockRenderer() external onlyOwner {
+        if (rendererLocked) revert RendererIsLocked();
+        rendererLocked = true;
+        emit RendererLocked();
+    }
+
+    /// @dev Shared write for the constructor and setRenderer.
+    function _setRenderer(address newRenderer) private {
+        if (newRenderer.code.length == 0) revert NotAContract();
+        address previous = renderer;
+        // The current renderer was checked when it was set: naming it again only re-emits the
+        // refresh signals below.
+        if (newRenderer != previous) {
+            // Dry-run both entry points before switching. Rendering a token walks the whole
+            // path (renderer -> Fumi -> DateTime, icons), so a mis-wired set — or another
+            // contract that merely answers contractURI(), such as another GeoRelationalNFT —
+            // fails here instead of reverting every tokenURI afterwards. A live token is used
+            // when there is one, so a renderer that only copes with empty input is caught as
+            // well; the blank view covers the constructor (no code here yet, so the first
+            // renderer must not call back) and an empty collection.
+            IGeoMetadata.TokenView memory sample;
+            if (totalSupply() == 0) sample.nft = address(this);
+            else sample = tokenView(tokenByIndex(0));
+            _probeRenderer(newRenderer, abi.encodeCall(IGeoMetadata.tokenURI, (sample)));
+            _probeRenderer(newRenderer, abi.encodeCall(IGeoMetadata.contractURI, ()));
+            renderer = newRenderer;
+            emit RendererUpdated(previous, newRenderer);
+        }
+        emit BatchMetadataUpdate(0, type(uint256).max);
+        emit ContractURIUpdated();
+    }
+
+    /// @dev Constructor check for the immutable distance contract: it must be a contract and
+    ///      must measure one degree of longitude across the antimeridian on the equator
+    ///      (179.5°E → 179.5°W) as 111,195 m — the great-circle distance on a sphere of
+    ///      R = 6,371,000 m. An account without code, another contract from the same
+    ///      deployment, or a distance contract that does not wrap longitude at the
+    ///      antimeridian fails here, at deploy time, instead of on the first relay.
+    function _requireGeoMath(address target) private view {
+        if (target.code.length == 0) revert NotAContract();
+        (bool ok, bytes memory ret) = target.staticcall(
+            abi.encodeCall(IGeoMath.calculateDistance, (0, 179_500000, 0, -179_500000))
+        );
+        if (!ok || ret.length != 32) revert InvalidGeoMath();
+        uint256 metres = abi.decode(ret, (uint256));
+        if (metres < 111_190 || metres > 111_200) revert InvalidGeoMath();
+    }
+
+    /// @dev Reverts InvalidRenderer unless `target` answers `data` with a non-empty string.
+    ///      Low-level on purpose: a typed try/catch does not catch the ABI-decode failure of a
+    ///      target that "succeeds" with no return data (a fallback, a proxy), which would
+    ///      surface as a revert with no reason.
+    function _probeRenderer(address target, bytes memory data) private view {
+        (bool ok, bytes memory ret) = target.staticcall(data);
+        // abi.encode(string) of a non-empty string, as Solidity writes it: the word 0x20 (where
+        // the string starts), its length, then at least one word of its bytes. Checked word by
+        // word — 96 bytes of anything else (all zeros, say) would read back as "" from
+        // tokenURI() / contractURI().
+        if (!ok || ret.length < 96) revert InvalidRenderer();
+        (uint256 start, uint256 length) = abi.decode(ret, (uint256, uint256));
+        if (start != 0x20 || length == 0 || length > ret.length - 64) revert InvalidRenderer();
+    }
+
+    // =========================
+    // Royalty (ERC-2981)
     // =========================
     /// @inheritdoc IERC2981
     /// @dev Collection-wide default only (tokenId ignored). Basis-point math,
-    ///      denominator 10000. SIGNALING per ERC-2981 — payment is not enforced
-    ///      (#188). OpenSea creator earnings may also be set via the Royalty
-    ///      Registry (#186); both sources must agree on recipient/bps.
+    ///      denominator 10000. SIGNALING per ERC-2981 — payment is not enforced.
     function royaltyInfo(uint256, uint256 salePrice) external view override returns (address, uint256) {
         return (royaltyReceiver, (salePrice * royaltyFractionBps) / 10000);
     }
 
-    /// @notice Rotate the ERC-2981 default royalty (owner-only). Issue #187.
+    /// @notice Rotate the ERC-2981 default royalty (owner-only).
     /// @dev Mirrors setAuthorizedSigner: rejects a zero receiver, caps the fraction
     ///      at 10000 bps, and is a silent no-op (no event) when both values are
     ///      unchanged.
     /// @param receiver    New royalty payout recipient (a treasury/Safe, not owner())
     /// @param fractionBps New royalty fraction in basis points (denominator 10000)
     function setDefaultRoyalty(address receiver, uint96 fractionBps) external onlyOwner {
-        // Idempotent no-op: no event so subgraph / ops monitors don't see a phantom rotation.
+        // Idempotent no-op: no event, so every RoyaltyUpdated marks a real change.
         if (receiver == royaltyReceiver && fractionBps == royaltyFractionBps) return;
         _setDefaultRoyalty(receiver, fractionBps);
     }
 
     /// @dev Shared validation + write for the constructor and setDefaultRoyalty.
     ///      `previous` is the prior receiver (address(0) at construction), emitted so
-    ///      the prod admin-event poller can distinguish the genesis set from a rotation.
+    ///      the initial set is distinguishable from a rotation.
     function _setDefaultRoyalty(address receiver, uint96 fractionBps) internal {
         if (receiver == address(0)) revert InvalidRoyaltyReceiver();
         if (fractionBps > 10000) revert RoyaltyFractionTooHigh();
@@ -578,8 +720,7 @@ contract GeoRelationalNFT is
         }
     }
 
-    // Helper Getters - REMOVED for contract size optimization
-    // Use decodeTokenId() to access individual fields
+    // decodeTokenId() returns every field; most have no getter of their own (contract size).
     // =========================
 
     // =========================
@@ -650,19 +791,17 @@ contract GeoRelationalNFT is
         return _nonces[owner];
     }
 
-    /// @notice Mint a new GeoRelationalNFT using a signature (gasless)
+    /// @notice Mint a new GeoRelationalNFT using a signature
     /// @dev Anyone can submit the transaction, but signature must be from the authorizedSigner
-    /// @param to Address to mint the token to (must be the signer)
+    /// @param to Recipient of the token (part of the signed data)
     /// @param latitude Latitude scaled by PRECISION
     /// @param longitude Longitude scaled by PRECISION
     /// @param elevation Elevation scaled by ELEVATION_PRECISION
     /// @param colorIndex Weather/color index (0-13)
     /// @param message Message text (max 54 code points)
     /// @param h3 H3 geocode parameters at resolutions 6, 8, 10, 12
-    /// @param deadline Issue #57: Unix-seconds expiry; reverts
-    ///                 `ExpiredSignature(deadline)` if `block.timestamp > deadline`.
-    ///                 Server SHOULD set `deadline = now + MINT_SIGNATURE_TTL_SECONDS`
-    ///                 (default 300s) to bound the signature's replay window.
+    /// @param deadline Unix-seconds expiry that bounds the signature's replay window;
+    ///                 reverts `ExpiredSignature(deadline)` if `block.timestamp > deadline`.
     ///                 Boundary is inclusive — a signature with
     ///                 `deadline == block.timestamp` is still valid.
     /// @param signature EIP-712 signature from the authorizedSigner
@@ -678,7 +817,7 @@ contract GeoRelationalNFT is
         uint256 deadline,
         bytes calldata signature
     ) external whenNotPaused nonReentrant returns (uint256) {
-        // Issue #57: fail fast before any ECDSA work. Per OZ ERC20Permit, the
+        // Fail fast before any ECDSA work. Per OZ ERC20Permit, the
         // boundary is `>` (not `>=`) so deadline == block.timestamp passes.
         if (block.timestamp > deadline) revert ExpiredSignature(deadline);
 
@@ -709,7 +848,7 @@ contract GeoRelationalNFT is
         // Recover signer from signature
         address signer = ECDSA.recover(digest, signature);
 
-        // Verify signer matches the contract authorizedSigner (server)
+        // Verify signer matches the contract authorizedSigner
         if (signer != authorizedSigner) {
             revert InvalidSignature();
         }
@@ -721,9 +860,9 @@ contract GeoRelationalNFT is
         return _mintInternal(to, latitude, longitude, elevation, colorIndex, message, h3);
     }
 
-    /// @notice Mint a new GeoRelationalNFT with chain references using a signature (gasless)
+    /// @notice Mint a new GeoRelationalNFT with chain references using a signature
     /// @dev Anyone can submit the transaction, but signature must be from the authorizedSigner
-    /// @param to Address to mint the token to (must be the signer)
+    /// @param to Recipient of the token (part of the signed data)
     /// @param refAddresses Array of contract addresses for referenced tokens
     /// @param refTokenIds Array of token IDs for each contract address
     /// @param latitude Latitude scaled by PRECISION
@@ -732,10 +871,8 @@ contract GeoRelationalNFT is
     /// @param colorIndex Weather/color index (0-13)
     /// @param message Message text (max 54 code points)
     /// @param h3 H3 geocode parameters at resolutions 6, 8, 10, 12
-    /// @param deadline Issue #57: Unix-seconds expiry; reverts
-    ///                 `ExpiredSignature(deadline)` if `block.timestamp > deadline`.
-    ///                 Server SHOULD set `deadline = now + MINT_SIGNATURE_TTL_SECONDS`
-    ///                 (default 300s) to bound the signature's replay window.
+    /// @param deadline Unix-seconds expiry that bounds the signature's replay window;
+    ///                 reverts `ExpiredSignature(deadline)` if `block.timestamp > deadline`.
     ///                 Boundary is inclusive — a signature with
     ///                 `deadline == block.timestamp` is still valid.
     /// @param signature EIP-712 signature from the authorizedSigner
@@ -753,17 +890,17 @@ contract GeoRelationalNFT is
         uint256 deadline,
         bytes calldata signature
     ) external whenNotPaused nonReentrant returns (uint256) {
-        // Issue #57: deadline check first (matches signedMint ordering, cheaper
+        // Deadline check first (matches signedMint ordering, cheaper
         // revert path than running _extractSingleSelfParent or ECDSA recover).
         if (block.timestamp > deadline) revert ExpiredSignature(deadline);
 
         uint256 parentTokenId = _extractSingleSelfParent(refAddresses, refTokenIds);
 
-        // Issue #57 stack-budget note: adding `deadline` to the 10-arg function
-        // pushed Yul over its 17-slot limit during `abi.encode`. Extracting the
-        // EIP-712 verification into a private helper that takes a memory struct
-        // pointer (one stack slot instead of N scalars) brings the stack
-        // pressure back under budget without changing the public ABI.
+        // Stack budget: building the EIP-712 struct hash inline here would push Yul
+        // over its 17-slot limit during `abi.encode`. The verification lives in a
+        // private helper that takes a memory struct pointer (one stack slot instead
+        // of N scalars), which keeps the stack under budget without changing the
+        // public ABI.
         _verifySignedMintWithChainSignature(
             _SignedMintWithChainSigInputs({
                 to: to,
@@ -797,19 +934,9 @@ contract GeoRelationalNFT is
     }
 
     /// @dev Internal minting logic for regular mint
-    /// @notice Reentrancy hardening (issue #58):
-    ///         1. ALL state mutations are completed BEFORE _safeMint() so the
-    ///            onERC721Received callback observes a fully-initialized token
-    ///            (_initialBaseTokenId, _tokenTrees, _referringValues, etc.).
-    ///         2. _emitUpdate(tokenId, ...) is invoked AFTER _safeMint to keep
-    ///            subgraph event ordering correct (handleUpdateNode requires
-    ///            the Token entity created by handleFumiMinted).
-    ///         3. ReentrancyGuardTransient.nonReentrant on mint*/setNode*
-    ///            additionally blocks the callback from re-entering any
-    ///            mint or reference-edit function (spam-ref injection etc.).
-    ///         _mintInternal (regular mint, no chain) was already structured
-    ///         this way pre-issue #58; _mintWithChainInternal was reordered
-    ///         to match. Optimizer runs lowered 200 -> 100 to fit EIP-170.
+    /// @notice Reentrancy: ReentrancyGuardTransient.nonReentrant on every mint function and
+    ///         on setNodeReferring / setNodeReferred blocks the onERC721Received callback of
+    ///         _safeMint() from re-entering any mint or reference-edit function.
     function _mintInternal(
         address to,
         int256 latitude,
@@ -874,7 +1001,7 @@ contract GeoRelationalNFT is
         return keccak256(abi.encodePacked(encoded));
     }
 
-    /// @dev Issue #57: outlined EIP-712 verification for `signedMintWithChain`.
+    /// @dev Outlined EIP-712 verification for `signedMintWithChain`.
     ///      The 11-arg public function would exceed Yul's 17-slot stack budget
     ///      during `abi.encode`; packing the inputs into a memory struct lets
     ///      this helper take a single pointer arg + signature and stay in
@@ -917,12 +1044,10 @@ contract GeoRelationalNFT is
         }
     }
 
-    /// @dev Issue #59: validate the mint-time reference and extract the single
-    ///      self-contract parent tokenId. Replaces the previous
-    ///      `_requireSingleSelfReference` + array indexing pattern. Codifies
-    ///      policy E (each NOROSI mint has exactly one self-contract parent →
-    ///      forest of trees). Also performs the parent existence check
-    ///      (ownerOf reverts if the parent does not exist).
+    /// @dev Validate the mint-time reference and extract the single
+    ///      self-contract parent tokenId (each chained mint has exactly one
+    ///      self-contract parent → forest of trees). Also performs the parent
+    ///      existence check (ownerOf reverts if the parent does not exist).
     /// @param refAddresses MUST be `[address(this)]` — length 1, self-contract
     /// @param refTokenIds  MUST be `[parentTokenId]` — length 1
     /// @return parentTokenId The single self-contract parent token ID
@@ -936,18 +1061,13 @@ contract GeoRelationalNFT is
         ownerOf(parentTokenId); // existence check
     }
 
-    /// @dev Issue #59: dedicated writer for the single self-contract edge created
-    ///      at mint time. Replaces the generic
-    ///      `_setNodeReferringInternal` + `_setNodeReferredInternal` invocation
-    ///      pair on the mint path, eliminating the per-address loop, the
-    ///      `_arrayContains` membership probe (a freshly-minted token's
-    ///      `_referringKeys` is always empty), the cross-tree skip (the
-    ///      parent is by construction in the same tree), and the
-    ///      `isMintContext` flag branch. This is the only place an
+    /// @dev Dedicated writer for the single self-contract edge created at mint
+    ///      time. No membership probe is needed: a freshly-minted token's
+    ///      `_referringKeys` is always empty. This is the only place an
     ///      `address(this)` entry is ever written to `_referringKeys` /
     ///      `_referredKeys` — post-mint setters reject self entries.
     function _initMintSelfEdge(uint256 tokenId, uint256 parentTokenId) private {
-        // Issue #113: store parentTokenId + 1 so a legitimate parent of tokenId 0
+        // Store parentTokenId + 1 so a legitimate parent of tokenId 0
         // (the (0,0)-coordinate root case) is distinguishable from the mapping
         // default 0 ("no mint-time self edge / root token"). Overflow safety:
         // encodeTokenId's maximum output is ≈ 3*10^20 ≪ 2^256, so +1 cannot wrap.
@@ -971,18 +1091,16 @@ contract GeoRelationalNFT is
         _createdTimestamps[address(this)][tokenId] = block.timestamp;
     }
 
-    /// @dev Internal minting logic for mintWithChain. Issue #59 structural
-    ///      rewrite: callers pass a pre-extracted `parentTokenId`; the
-    ///      generic multi-parent loop, distances[] array, _setNodeReferring*
-    ///      delegation, and per-i ReferenceCreated emit loop are all retired.
+    /// @dev Internal minting logic for mintWithChain. Callers pass a
+    ///      pre-extracted `parentTokenId`.
     /// @notice Callers MUST invoke `_extractSingleSelfParent` first for
     ///         initial mint validation (length == 1 + self-contract + existence).
     function _mintWithChainInternal(MintWithChainParams memory params, H3Params memory h3) internal returns (uint256) {
         _validateCoordinates(params.latitude, params.longitude);
         if (params.colorIndex > 13) revert InvalidColorIndex();
 
-        // Generate tokenId BEFORE _safeMint so the callback (and our own
-        // ReferenceCreated emit) observe a stable id.
+        // Generate tokenId BEFORE _safeMint so the callback (and the
+        // ReferenceCreated emit below) observe a stable id.
         uint256 tokenId = encodeTokenId(params.latitude, params.longitude);
 
         // Resolve parent metadata once.
@@ -992,8 +1110,8 @@ contract GeoRelationalNFT is
         uint256 tree = parentData.tree;
         if (_treeCounter[tree] >= 1000) revert TooManyTokensInTree();
 
-        // refCount / uniqueRefCount snapshot at mint time. Issue #59:
-        // post-mint mutations cannot alter these counts because self-contract
+        // refCount / uniqueRefCount snapshot at mint time. Post-mint
+        // mutations cannot alter these counts because self-contract
         // references are immutable after mint (forest of trees).
         _refCount[parentTokenId]++;
         emit RefCountUpdated(parentTokenId, _refCount[parentTokenId]);
@@ -1013,7 +1131,7 @@ contract GeoRelationalNFT is
             _maxChildDistance[parentTokenId] = distance;
         }
 
-        // === Issue #58 hardening: ALL state mutations BEFORE _safeMint ===
+        // === Reentrancy hardening: ALL state mutations BEFORE _safeMint ===
         // Rationale: _safeMint invokes onERC721Received on `to`. A malicious
         // receiver could re-enter setNodeReferring/setNodeReferred. Completing
         // state setup first means the callback observes a fully-initialized
@@ -1033,12 +1151,9 @@ contract GeoRelationalNFT is
         // === Mint AFTER all state is set; callback is now safe. ===
         _safeMint(params.to, tokenId);
 
-        // Issue #207: UpdateNode is intentionally emitted BEFORE FumiMinted.
-        // The subgraph's handleUpdateNode early-returns at mint time (the
-        // Token entity is only created by handleFumiMinted), so references
-        // are indexed from ReferenceCreated below. Post-mint
-        // setNodeReferring/setNode (owner/approved only, external-only) is
-        // the path that re-emits UpdateNode with the Token entity present.
+        // UpdateNode covers the new token only; the parent's new child is announced
+        // by ReferenceCreated below. Post-mint setNodeReferring/setNode
+        // (owner/approved only, external-only) re-emit UpdateNode.
         _emitUpdate(tokenId, params.to);
         address from = ownerOf(parentTokenId);
         emit FumiMinted(tokenId, params.to, from, params.message, h3.h3r6, h3.h3r8, h3.h3r10, h3.h3r12);
@@ -1070,7 +1185,7 @@ contract GeoRelationalNFT is
     }
 
     /// @notice Set tokens that this token refers to (post-mint).
-    /// @dev Issue #59 — codified DAG invariant:
+    /// @dev DAG invariant:
     ///      * The single self-contract parent recorded at mint time is
     ///        IMMUTABLE post-mint. Three call shapes are supported:
     ///        1. Identity write `[address(this)] -> [initialBaseTokenId]` → no-op.
@@ -1087,16 +1202,16 @@ contract GeoRelationalNFT is
         address[] memory addresses,
         uint256 tokenId,
         uint256[][] memory tokenIds
-    ) public override whenNotPaused nonReentrant {
+    ) public whenNotPaused nonReentrant {
         _checkOwnerOrApproved(tokenId);
 
         if (_isSingleSelfIdentityWrite(tokenId, addresses, tokenIds)) {
-            return; // policy E: identity write is a no-op (idempotent).
+            return; // identity write is a no-op (idempotent).
         }
         _revertIfContainsSelf(addresses);
 
         _setNodeReferringExternalOnly(addresses, tokenId, tokenIds);
-        // Issue #58: _emitUpdate is invoked here (post-mint path). The mint
+        // _emitUpdate is invoked here (post-mint path). The mint
         // path defers it until AFTER _safeMint via _mintWithChainInternal.
         _emitUpdate(tokenId, msg.sender);
     }
@@ -1105,12 +1220,10 @@ contract GeoRelationalNFT is
     ///      validated as external ERC-165 contracts and existence-checked.
     ///      Callers (`setNodeReferring`) MUST reject self-contract entries
     ///      first via `_revertIfContainsSelf`.
-    /// @dev Issue #112: `createdTimestampOf` is mint-time only; this writer
+    /// @dev `createdTimestampOf` is mint-time only; this writer
     ///      does NOT touch `_createdTimestamps`. EIP-5521 §createdTimestampOf
     ///      mandates that the value "should not be editable anyhow by
-    ///      callers", so the previous post-mint re-write here was a spec
-    ///      violation that drifted the user-visible mint timestamp into a
-    ///      last-outbound-edit timestamp.
+    ///      callers".
     function _setNodeReferringExternalOnly(
         address[] memory addresses,
         uint256 tokenId,
@@ -1137,12 +1250,13 @@ contract GeoRelationalNFT is
         }
     }
 
-    /// @notice Record tokenId as a referrer in the referred-by lists of target tokens.
+    /// @notice ERC-5521 `setNodeReferred`. Writes nothing in this contract: inbound edges come
+    ///         only from relay mints (see below).
     /// @dev NOROSI does not maintain inbound external mirrors; external
     ///      references are outbound-only via `setNodeReferring` / `setNode`.
     ///      Cross-contract notification (`setNodeReferredExternal`) is
-    ///      intentionally unsupported (Issue #112).
-    /// @dev Issue #59 — self-contract entries are immutable post-mint, with
+    ///      intentionally unsupported.
+    /// @dev Self-contract entries are immutable post-mint, with
     ///      one exception (mirrored from `setNodeReferring`): a single
     ///      `[address(this)] -> [initialBaseTokenId]` identity write is
     ///      accepted as a no-op (idempotent reassertion of the mint-time
@@ -1150,14 +1264,11 @@ contract GeoRelationalNFT is
     ///      `SelfContractReferenceImmutable`. This symmetry is required so
     ///      the ERC-5521 helper `setNode` — which sequentially invokes
     ///      `setNodeReferring` + `setNodeReferred` with the same arguments —
-    ///      does not regress on identity-write callers (e.g. metadata-refresh
+    ///      does not revert for identity-write callers (e.g. metadata-refresh
     ///      dApps).
-    /// @dev Issue #112 — external entries (`addresses[i] != address(this)`)
+    /// @dev External entries (`addresses[i] != address(this)`)
     ///      are accepted by the wrapper but produce no observable state
-    ///      change: `_setNodeReferredExternalOnly` is a no-op. The previous
-    ///      implementation discarded `addresses[i]` and wrote to a storage
-    ///      key shared across external namespaces, letting any caller forge
-    ///      self-inbound edges via a colliding foreign tokenId.
+    ///      change: `_setNodeReferredExternalOnly` is a no-op.
     /// @param addresses Array of contract addresses for target tokens
     /// @param tokenId   Token ID that is referring to others
     /// @param tokenIds  Array of token ID arrays for each address
@@ -1165,28 +1276,23 @@ contract GeoRelationalNFT is
         address[] memory addresses,
         uint256 tokenId,
         uint256[][] memory tokenIds
-    ) public override whenNotPaused nonReentrant {
+    ) public whenNotPaused nonReentrant {
         _checkOwnerOrApproved(tokenId);
 
         if (_isSingleSelfIdentityWrite(tokenId, addresses, tokenIds)) {
-            return; // policy E: identity write is a no-op (mirrors setNodeReferring).
+            return; // identity write is a no-op (mirrors setNodeReferring).
         }
         _revertIfContainsSelf(addresses);
 
         _setNodeReferredExternalOnly(addresses, tokenId, tokenIds);
     }
 
-    /// @dev Issue #112: post-mint inbound external writer is **intentionally a no-op**.
-    ///      The previous implementation wrote to `_referredKeys[self][other]` /
-    ///      `_referredValues[self][other][self]` while discarding `addresses[i]`,
-    ///      so any caller could fabricate a self-inbound edge on a local tokenId
-    ///      by passing a numerically-colliding foreign tokenId (graph integrity
-    ///      corruption — `referredOf(self, L)` would return a forged inbound).
+    /// @dev Post-mint inbound external writer, **intentionally a no-op**.
     ///      NOROSI does not maintain inbound external mirrors; external
     ///      references are recorded as outbound edges only via
     ///      `setNodeReferring`. Callers (`setNodeReferred`) MUST still reject
     ///      self-contract entries via `_revertIfContainsSelf`.
-    ///      The `MismatchedLengths` check remains as defensive symmetry with
+    ///      The `MismatchedLengths` check is defensive symmetry with
     ///      `_setNodeReferringExternalOnly`.
     function _setNodeReferredExternalOnly(
         address[] memory addresses,
@@ -1206,25 +1312,18 @@ contract GeoRelationalNFT is
         }
     }
 
-    /// @dev Issue #59: detect the no-op identity write of the immutable self
+    /// @dev Detect the no-op identity write of the immutable self
     ///      parent, i.e. `setNodeReferring([address(this)], tokenId, [[initialBaseTokenId]])`.
     ///      Returns true when the call is shape-equivalent to a re-assertion
     ///      of the mint-time self edge — caller treats this as a success no-op.
     /// @dev Root tokens (minted via `mint()`, not `mintWithChain()`) have no
     ///      mint-time self edge, so `_initialBaseTokenId[rootId]` stays at the
-    ///      mapping default of 0. We MUST NOT treat `[self], rootId, [[0]]`
-    ///      as a valid identity write — there is nothing to reassert. The
-    ///      `initialBase == 0` guard rejects that zero-vs-default collision,
-    ///      letting `_revertIfContainsSelf` surface `SelfContractReferenceImmutable`
-    ///      instead of silently succeeding. Codex review on PR #111 flagged
-    ///      this for `setNodeReferred`; the same guard closes the matching
-    ///      path in `setNodeReferring` because both wrappers share this helper.
-    /// @dev Out of scope: a future child of a tokenId == 0 parent (the known
-    ///      (0,0)-coordinate collision tracked separately) would have
-    ///      `_initialBaseTokenId[childOfZero] == 0` and lose the identity-write
-    ///      no-op path. That edge case is acceptable here because the frontend
-    ///      never mints at (0,0) and the proper fix belongs with the tokenId
-    ///      collision issue, not the immutability codification.
+    ///      mapping default of 0 and there is nothing to reassert. The
+    ///      `stored == 0` guard returns false for a root before the unchecked
+    ///      `stored - 1`, which would wrap and accept `[[type(uint256).max]]`;
+    ///      `_revertIfContainsSelf` then surfaces `SelfContractReferenceImmutable`
+    ///      in both `setNodeReferring` and `setNodeReferred` (both wrappers share
+    ///      this helper).
     function _isSingleSelfIdentityWrite(
         uint256 tokenId,
         address[] memory addresses,
@@ -1233,7 +1332,7 @@ contract GeoRelationalNFT is
         if (addresses.length != 1 || tokenIds.length != 1) return false;
         if (addresses[0] != address(this)) return false;
         if (tokenIds[0].length != 1) return false;
-        // Issue #113: _initialBaseTokenId stores parentTokenId + 1 (offset
+        // _initialBaseTokenId stores parentTokenId + 1 (offset
         // encoding). stored == 0 means "no mint-time self edge" (root token).
         // Decode via stored - 1 to recover the real parent tokenId; under
         // the offset encoding a legitimate parent of 0 is stored as 1 and
@@ -1245,7 +1344,7 @@ contract GeoRelationalNFT is
         }
     }
 
-    /// @dev Issue #59: hard-reject any self-contract entry in `addresses`.
+    /// @dev Hard-reject any self-contract entry in `addresses`.
     ///      Used by post-mint setters AFTER the identity-write check, so a
     ///      self entry at this point is always an attempted mutation.
     function _revertIfContainsSelf(address[] memory addresses) private view {
@@ -1258,24 +1357,32 @@ contract GeoRelationalNFT is
         }
     }
 
-    /// @notice ERC-5521 TargetContract cross-contract inbound notification
-    ///         entry point — **intentionally unsupported** by NOROSI.
-    /// @dev Issue #112: this function remains in the public ABI to satisfy
-    ///      IERC5521's `override` contract obligation, but it never accepts
-    ///      any payload. All calls revert with `ExternalNotificationUnsupported`.
-    ///      The previous implementation was a no-op recursive relay (called
-    ///      `target.setNodeReferredExternal(address(this), ...)` without
-    ///      recording anything self-side) and used a non-spec `uint256[][]`
-    ///      payload shape (EIP-5521 mandates `uint256[]`). Rather than ship
-    ///      a half-implementation that silently does nothing, we surface the
-    ///      unsupported state explicitly so external indexers and dApps fail
-    ///      loudly. NOROSI external references are recorded as outbound edges
-    ///      only via `setNodeReferring` / `setNode`.
-    function setNodeReferredExternal(address, uint256, uint256[][] calldata) external override {
+    /// @notice ERC-5521 `TargetContract` cross-contract inbound notification entry point —
+    ///         **intentionally unsupported** by NOROSI. Always reverts.
+    /// @dev The signature is the specification's
+    ///      (`address, uint256, uint256[]`), so a caller that ignores `supportsInterface`
+    ///      (which answers false to the TargetContract id) gets `ExternalNotificationUnsupported`
+    ///      instead of an unexplained failure. In the specification this call is
+    ///      unauthenticated — anyone could write "token X of contract Y refers to yours" — and
+    ///      the relay graph must only contain relays. External references are recorded on the
+    ///      referring side only, via `setNode` / `setNodeReferring`.
+    function setNodeReferredExternal(address, uint256, uint256[] calldata) external pure {
         revert ExternalNotificationUnsupported();
     }
 
     /// @notice Get tokens that this token refers to
+    /// @dev    For another contract (`target != address(this)`) the question is forwarded
+    ///         with a fixed budget: 100,000 gas for the call, 4,096 bytes of answer and
+    ///         100,000 gas to decode it (a hostile target can cost the caller about 350,000
+    ///         gas at most). Empty arrays then mean "no answer within that budget" — the
+    ///         target reverted, needed more gas, or answered with more than fits (a token
+    ///         with many references) — and NOT "this token has no references". Ask `target`
+    ///         directly when the answer matters.
+    ///         The budget is a ceiling, not a promise: only 63/64 of the gas the caller still
+    ///         has can be handed on (EIP-150). Called by a contract that is short of gas, this
+    ///         usually runs out of gas as a whole; but a target that needs more than about
+    ///         55,000 gas, asked with less than it needs, fails while this function still has
+    ///         enough to finish — and the result is the same empty arrays, not a revert.
     /// @param target Target contract address
     /// @param tokenId Token ID to query
     /// @return addresses Array of referred contract addresses
@@ -1293,6 +1400,8 @@ contract GeoRelationalNFT is
     }
 
     /// @notice Get tokens that refer to this token
+    /// @dev    Same budget and same meaning of an empty answer as `referringOf` when `target`
+    ///         is another contract.
     /// @param target Target contract address
     /// @param tokenId Token ID to query
     /// @return addresses Array of referring contract addresses
@@ -1310,9 +1419,11 @@ contract GeoRelationalNFT is
     }
 
     /// @notice Get creation timestamp of reference relationship
-    /// @dev Issue #59: external calls are wrapped in SafeExternalCall to prevent
+    /// @dev External calls are wrapped in SafeExternalCall to prevent
     ///      malicious target DoS (revert / OOG / huge return data). Mirrors the
-    ///      existing safety pattern used by referringOf / referredOf.
+    ///      safety pattern used by referringOf / referredOf. For another contract,
+    ///      0 means "no answer within the budget" (100,000 gas), not "created at time 0" —
+    ///      and a caller short of gas can get it the same way (see `referringOf`).
     /// @param target Target contract address
     /// @param tokenId Token ID to query
     /// @return timestamp Block timestamp, or 0 if external call fails
@@ -1517,10 +1628,10 @@ contract GeoRelationalNFT is
         return _tokenGenerations[tokenId];
     }
 
-    /// @notice Get total distance traveled for a token
+    /// @notice Get the distance in meters from a token to its farthest direct child
     /// @dev Returns the maximum distance to any direct child
     /// This allows SVG to distinguish tokens with descendants from those without
-    /// For full descendant distance sum, use Subgraph's totalDistance field
+    /// No sum over descendants is stored; ReferenceCreated events carry each distance
     /// @param tokenId Token ID to query
     /// @return Maximum distance in meters to any direct child (0 if no children)
     function totalDistanceOf(uint256 tokenId) public view returns (uint256) {
@@ -1550,7 +1661,11 @@ contract GeoRelationalNFT is
     /// @notice Check if a reference to a token is still valid
     /// @dev Useful for detecting burned or non-existent tokens in reference chains
     /// For self-references, checks if token exists in this contract.
-    /// For external references, checks code size first, then uses SafeExternalCall to query ownerOf with gas limits.
+    /// For external references, asks the other contract the same two questions, in the same
+    /// order and through the same code, as the check `setNode` / `setNodeReferring` run before
+    /// recording such a reference: does it advertise ERC-165, and does `ownerOf(tokenId)`
+    /// answer. So "valid" means "that check would accept this token now". Never reverts: a
+    /// target that fails, runs out of its gas budget or answers with something else is `false`.
     /// @param contractAddr The contract address to check
     /// @param tokenId The token ID to check
     /// @return bool True if the reference is valid (token exists and is not burned)
@@ -1558,108 +1673,53 @@ contract GeoRelationalNFT is
         if (contractAddr == address(this)) {
             // For self-references, use _ownerOf which returns address(0) for non-existent tokens
             return _ownerOf(tokenId) != address(0);
-        } else {
-            // For external contracts, first check if there's code at the address
-            if (contractAddr.code.length == 0) {
-                return false;
-            }
-
-            // Use SafeExternalCall to query ownerOf
-            bytes memory data = abi.encodeWithSelector(IERC721.ownerOf.selector, tokenId);
-            (bool success, ) = contractAddr.safeStaticCall(EXTERNAL_CALL_GAS_LIMIT, MAX_COPY_BYTES, data);
-            return success;
         }
+        // An address without code answers nothing, so it fails the first question.
+        return _supportsERC165(contractAddr) && _externalTokenExists(contractAddr, tokenId);
     }
 
     // =========================
     // Metadata
     // =========================
 
-    /// @inheritdoc ERC721
-    function tokenURI(uint256 tokenId) public view override returns (string memory) {
-        _requireOwned(tokenId);
-
-        // Decode tokenId to get parameters
+    /// @notice Raw state of a token, exactly as it is handed to the renderer.
+    /// @dev    Public so a candidate renderer can be checked against every live token before
+    ///         `setRenderer`. The message is NOT escaped — escaping is the renderer's job.
+    ///         Reverts ERC721NonexistentToken for an unminted id (via decodeTokenId).
+    /// @param tokenId The token ID to query
+    /// @return v The token's state (see IGeoMetadata.TokenView for each field)
+    function tokenView(uint256 tokenId) public view returns (IGeoMetadata.TokenView memory v) {
         DecodedTokenData memory data = decodeTokenId(tokenId);
-
-        // Get stored text message and XML-escape it before embedding into SVG (Issue #56).
-        // Fumi.tokenSVG() embeds `message` directly into <tspan>; without escaping a
-        // crafted payload (e.g. "</tspan><script>...") would corrupt the SVG and run
-        // in unsafe wallet/frontend renderers. Solady's escapeHTML maps <, >, &, ", '
-        // to their XML-valid entities (&#39; is a valid XML 1.0 numeric character ref).
-        string memory message = LibString.escapeHTML(textOf(tokenId));
-
-        // Get creation timestamp
-        uint256 timestamp = _createdTimestamps[address(this)][tokenId];
-
-        // Issue #59 refactor: get parent's colorIndex (or self) and refCount
-        // in a single referringOf lookup, replacing the previous two-call
-        // composition of _calculateReferenceColorIndex + _getParentRefCount.
         (uint256 referenceColorIndex, uint256 parentRefCount) = _getParentStateForDisplay(tokenId);
 
-        // Get total distance (calculated dynamically from tree)
-        uint256 totalDistance = totalDistanceOf(tokenId);
-
-        // Get reference count
-        uint256 refCount = _refCount[tokenId];
-
-        // Get unique referrer count
-        uint256 uniqueRefCount = _uniqueRefCount[tokenId];
-
-        // Generate SVG via Fumi
-        IFumi.TokenSVGParams memory params = IFumi.TokenSVGParams({
-            tokenId: tokenId,
-            colorIndex: data.colorIndex,
-            referenceColorIndex: referenceColorIndex,
-            totalDistance: totalDistance,
-            createdTimestamp: timestamp,
-            message: message,
-            generation: data.generation,
-            treeIndex: tokenTreeIndex[tokenId],
-            refCountValue: refCount,
-            parentRefCount: parentRefCount,
-            tree: data.tree
-        });
-
-        string memory svg = fumi.tokenSVG(params);
-
-        // Build metadata via GeoMetadata contract
-        IGeoMetadata.TokenMetadataParams memory metadataParams = IGeoMetadata.TokenMetadataParams({
-            latitude: data.latitude,
-            longitude: data.longitude,
-            elevation: data.elevation,
-            generation: data.generation,
-            totalDistance: totalDistance,
-            refCount: refCount,
-            uniqueRefCount: uniqueRefCount,
-            parentRefCount: parentRefCount
-        });
-
-        // Build JSON metadata
-        // solhint-disable quotes
-        bytes memory json = abi.encodePacked(
-            '{"name":"NOROSI #',
-            Strings.toString(tokenId),
-            '","description":"',
-            geoMetadata.buildDescription(metadataParams),
-            '","external_url":"',
-            _externalUrlBase,
-            Strings.toString(tokenId),
-            '","background_color":"FFFFFF","image":"data:image/svg+xml;base64,',
-            Base64.encode(bytes(svg)),
-            '","attributes":[',
-            geoMetadata.buildAttributes(metadataParams),
-            "]}"
-        );
-        // solhint-enable quotes
-
-        // Return as data URI
-        return string(abi.encodePacked("data:application/json;base64,", Base64.encode(json)));
+        v.nft = address(this);
+        v.tokenId = tokenId;
+        v.latitude = data.latitude;
+        v.longitude = data.longitude;
+        v.elevation = data.elevation;
+        v.colorIndex = data.colorIndex;
+        v.tree = data.tree;
+        v.generation = data.generation;
+        v.treeIndex = tokenTreeIndex[tokenId];
+        v.createdTimestamp = _createdTimestamps[address(this)][tokenId];
+        v.message = textOf(tokenId);
+        v.refCount = _refCount[tokenId];
+        v.uniqueRefCount = _uniqueRefCount[tokenId];
+        v.totalDistance = _maxChildDistance[tokenId];
+        v.referenceColorIndex = referenceColorIndex;
+        v.parentRefCount = parentRefCount;
     }
 
-    /// @notice Contract-level metadata for OpenSea (ERC-7572)
+    /// @inheritdoc ERC721
+    /// @dev Built entirely by the renderer from `tokenView(tokenId)`.
+    function tokenURI(uint256 tokenId) public view override returns (string memory) {
+        return IGeoMetadata(renderer).tokenURI(tokenView(tokenId));
+    }
+
+    /// @notice Contract-level metadata for OpenSea (ERC-7572), built by the renderer
+    /// @return The collection metadata URI (the stock renderer returns `data:application/json;base64,…`)
     function contractURI() public view returns (string memory) {
-        return geoMetadata.buildContractURI();
+        return IGeoMetadata(renderer).contractURI();
     }
 
     // =========================
@@ -1681,9 +1741,8 @@ contract GeoRelationalNFT is
     // =========================
 
     /// @inheritdoc ERC721
-    /// @dev OpenZeppelin ERC721 v5 prevents burning by reverting with ERC721InvalidReceiver
-    /// when attempting to transfer to address(0). This behavior is inherited from the base
-    /// ERC721 contract and cannot be overridden as transferFrom/safeTransferFrom are not virtual.
+    /// @dev Tokens cannot be burned: nothing here calls `_burn`, and OpenZeppelin's ERC721
+    /// rejects a transfer to address(0) with ERC721InvalidReceiver.
     function _update(
         address to,
         uint256 tokenId,
@@ -1702,9 +1761,9 @@ contract GeoRelationalNFT is
         bytes4 interfaceId
     ) public view override(ERC721, ERC721Enumerable, IERC165, IERC5521) returns (bool) {
         return
-            interfaceId == 0x9f585a87 || // ERC-5521: Referable NFT
+            interfaceId == type(IERC5521).interfaceId || // ERC-5521 IERC_5521: 0x74342b55
             interfaceId == 0x49064906 || // EIP-4906: Metadata Update Extension
-            interfaceId == 0x2a55205a || // ERC-2981: NFT Royalty Standard (Issue #187)
+            interfaceId == 0x2a55205a || // ERC-2981: NFT Royalty Standard
             super.supportsInterface(interfaceId);
     }
 
@@ -1726,17 +1785,11 @@ contract GeoRelationalNFT is
 
     /// @dev Combined accessor for tokenURI: returns the parent's colorIndex
     ///      (or self's if no parent / parent gone) and parent's refCount.
-    /// @dev Issue #113: this is now an O(1) read against `_initialBaseTokenId`
-    ///      (the immutable self-parent edge truth source under policy E).
-    ///      Pre-#113 walked `referringOf(self, tokenId)` and linearly searched
-    ///      for the self entry — that loop was O(N) over an address list
-    ///      that may include post-mint external entries. The self portion
-    ///      is known a priori to be length ≤ 1 and immutable; the offset
-    ///      encoding (Issue #113) makes the single SLOAD unambiguous
-    ///      between root ("unset") and child-of-tokenId-0 (stored as 1).
-    ///      The `_ownerOf(parentTokenId) != address(0)` check is retained
-    ///      as defensive parity with the previous implementation (NOROSI
-    ///      is non-burnable today, but the check is cheap and explicit).
+    /// @dev An O(1) read of `_initialBaseTokenId`, the immutable record of the token's
+    ///      self-contract parent (at most one); the offset encoding makes the single SLOAD
+    ///      unambiguous between root ("unset") and child-of-tokenId-0 (stored as 1).
+    ///      The `_ownerOf(parentTokenId) != address(0)` check is defensive: no token can
+    ///      be burned, but the check is cheap and explicit.
     /// @param tokenId The token ID to query
     /// @return colorIndex Parent's colorIndex if available, else self's
     /// @return refCount Parent's _refCount if available, else 0
@@ -1764,7 +1817,11 @@ contract GeoRelationalNFT is
     // =========================
 
     /// @dev Safely query external ERC-5521 contract for reference relationships
-    /// Implements defensive programming with gas limits and data validation
+    /// Implements defensive programming with gas limits and data validation.
+    /// The first argument sent is `target` itself: in ERC-5521, `referringOf(_address, tokenId)`
+    /// answers from local state only when `_address` is the answering contract. Sending this
+    /// contract's address instead would make a spec-compliant target forward the question back
+    /// here and fail, so every external query would come back empty.
     /// @param target External contract address to query
     /// @param selector Function selector (referringOf or referredOf)
     /// @param tokenId Token ID to query relationships for
@@ -1775,15 +1832,22 @@ contract GeoRelationalNFT is
         bytes4 selector,
         uint256 tokenId
     ) private view returns (address[] memory, uint256[][] memory) {
-        bytes memory data = abi.encodeWithSelector(selector, address(this), tokenId);
+        bytes memory data = abi.encodeWithSelector(selector, target, tokenId);
 
-        (bool success, bytes memory returnData) = target.safeStaticCall(EXTERNAL_CALL_GAS_LIMIT, MAX_COPY_BYTES, data);
+        (bool success, bytes memory returnData) = target.safeStaticCall(
+            EXTERNAL_READ_GAS_LIMIT,
+            EXTERNAL_READ_MAX_BYTES,
+            data
+        );
 
         if (!success) {
             return (new address[](0), new uint256[][](0));
         }
 
-        try this._decodeReferenceData(returnData) returns (address[] memory addrs, uint256[][] memory ids) {
+        try this._decodeReferenceData{gas: EXTERNAL_DECODE_GAS_LIMIT}(returnData) returns (
+            address[] memory addrs,
+            uint256[][] memory ids
+        ) {
             if (!_isValidReferenceData(addrs, ids)) {
                 return (new address[](0), new uint256[][](0));
             }
@@ -1818,7 +1882,7 @@ contract GeoRelationalNFT is
     }
 
     /// @dev Safely retrieve creation timestamp from external contract via SafeExternalCall.
-    ///      Issue #59: prevents malicious target DoS in `createdTimestampOf` —
+    ///      Prevents malicious target DoS in `createdTimestampOf` —
     ///      mirrors the safety pattern of `_safeExternalReferringOf` /
     ///      `_safeExternalReferredOf`. Returns 0 on failure or malformed return
     ///      (caller treats this as "timestamp unknown / unavailable").
@@ -1826,11 +1890,11 @@ contract GeoRelationalNFT is
     /// @param tokenId Token ID to query
     /// @return timestamp uint256 timestamp on success, 0 on any failure
     function _safeExternalTimestampOf(address target, uint256 tokenId) private view returns (uint256) {
-        bytes memory data = abi.encodeWithSelector(IERC5521.createdTimestampOf.selector, address(this), tokenId);
-        // Issue #59: cap return-data copy at 32 bytes (a single uint256). A
+        bytes memory data = abi.encodeWithSelector(IERC5521.createdTimestampOf.selector, target, tokenId);
+        // Cap return-data copy at 32 bytes (a single uint256). A
         // hostile target that returns 1 KiB+ wastes its own memory expansion
-        // gas; we never allocate the surplus on our side.
-        (bool success, bytes memory returnData) = target.safeStaticCall(EXTERNAL_CALL_GAS_LIMIT, 32, data);
+        // gas; the surplus is never allocated on this side.
+        (bool success, bytes memory returnData) = target.safeStaticCall(EXTERNAL_READ_GAS_LIMIT, 32, data);
         if (!success || returnData.length < 32) return 0;
         return abi.decode(returnData, (uint256));
     }
@@ -1849,18 +1913,46 @@ contract GeoRelationalNFT is
     // External NFT Validation
     // =========================
 
+    /// @dev "Does `target` advertise ERC-165?" — `supportsInterface(0x01ffc9a7)`, a static
+    ///      call with EIP-165's 30,000 gas that must come back with a 32-byte `true`. The ONE
+    ///      place this is asked, for the write check and for `isReferenceValid` alike. A raw
+    ///      call rather than a typed one, so an answer of the wrong shape (no data, not a
+    ///      bool) reads as "no" instead of reverting the caller without a reason.
+    ///      This is the first half of EIP-165's detection procedure only; the second half
+    ///      (`supportsInterface(0xffffffff)` must be false) is not asked. So a
+    ///      contract that answers `true` to everything passes — and so do NFTs whose
+    ///      `supportsInterface` simply returns true, which the full procedure would refuse.
+    ///      The checks keep a caller from recording a reference by mistake; no check can stop
+    ///      a contract that is written to answer as an NFT would.
+    function _supportsERC165(address target) private view returns (bool) {
+        (bool success, bytes memory answer) = target.safeStaticCall(
+            ERC165_CHECK_GAS,
+            32,
+            abi.encodeCall(IERC165.supportsInterface, (type(IERC165).interfaceId))
+        );
+        return success && answer.length == 32 && uint256(bytes32(answer)) == 1;
+    }
+
+    /// @dev "Does `tokenId` exist on `target`?" — `ownerOf` answered with a non-zero 32-byte
+    ///      word within OWNER_PROBE_GAS_LIMIT. The ONE place this is asked (see
+    ///      `_supportsERC165`). Who the owner is does not matter (references to tokens owned by
+    ///      others are allowed), as long as there is one: ERC-721 has `ownerOf` throw for a
+    ///      token of the zero address, and an NFT that answers zero instead means the same —
+    ///      the token does not exist, or was burned.
+    function _externalTokenExists(address target, uint256 tokenId) private view returns (bool) {
+        (bool success, bytes memory answer) = target.safeStaticCall(
+            OWNER_PROBE_GAS_LIMIT,
+            32,
+            abi.encodeCall(IERC721.ownerOf, (tokenId))
+        );
+        return success && answer.length == 32 && bytes32(answer) != 0;
+    }
+
     /// @dev Validate that `target` is a deployed contract that advertises
     ///      ERC-165 support. Reverts otherwise with a specific custom error.
     function _validateExternalContract(address target) private view {
         if (target.code.length == 0) revert NotAContract();
-
-        try IERC165(target).supportsInterface{gas: ERC165_CHECK_GAS}(type(IERC165).interfaceId) returns (
-            bool supported
-        ) {
-            if (!supported) revert NoERC165Support();
-        } catch {
-            revert NoERC165Support();
-        }
+        if (!_supportsERC165(target)) revert NoERC165Support();
     }
 
     /// @dev Validate that every token in `tokenIdArray` exists on `target`
@@ -1874,11 +1966,7 @@ contract GeoRelationalNFT is
 
         uint256 len = tokenIdArray.length;
         for (uint256 i = 0; i < len; ) {
-            try IERC721(target).ownerOf{gas: EXTERNAL_OWNER_OF_GAS}(tokenIdArray[i]) returns (address) {
-                // Token exists, continue
-            } catch {
-                revert ExternalTokenNotFound();
-            }
+            if (!_externalTokenExists(target, tokenIdArray[i])) revert ExternalTokenNotFound();
             unchecked {
                 ++i;
             }

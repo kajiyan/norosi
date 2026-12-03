@@ -177,19 +177,6 @@ describe('tracker production transform (norosi.xyz)', () => {
     expect(mapEv).not.toHaveProperty('error_id');
   });
 
-  it('research identity never reaches the production payload (enrichment runs, allowlist drops it)', () => {
-    localStorage.setItem('norosi_participant_id', 'P001');
-    localStorage.setItem('norosi_experiment_condition', 'A');
-
-    tracker.track('ar_view', { duration_sec: 4 });
-
-    const ev = window.dataLayer![0];
-    expect(ev).toMatchObject({ event: 'ar_view', duration_sec: 4 });
-    expect(ev).not.toHaveProperty('participant_id');
-    expect(ev).not.toHaveProperty('experiment_condition');
-    expect(ev).not.toHaveProperty('order_position');
-  });
-
   it('soft navigations chain the referrer from the previous sanitized route, not document.referrer', () => {
     // document.referrer never changes on history.pushState — after an
     // external landing it would otherwise stick to that origin for the whole

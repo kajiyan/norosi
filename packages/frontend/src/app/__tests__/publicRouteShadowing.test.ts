@@ -10,28 +10,39 @@
  * 衝突集合は App Router のルートセグメントだけでなく **next.config の
  * redirects() の source セグメントも含む**（Codex P2 on PR #288）: CDN の
  * public/ ルーティングは Next サーバー（= redirect の実行層）より上流なので、
- * リダイレクト元 URL（現在は旧 /ar8 エイリアス）も public/ エントリに
- * シャドウされ得る。
+ * リダイレクト元 URL も public/ エントリにシャドウされ得る（2026-10 に旧 /ar8 の
+ * リダイレクトを消したので、いまは redirect は無い）。
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
 import nextConfig from '../../../next.config';
+import { locales } from '../../i18n/config';
 
 const FRONTEND_ROOT = path.resolve(__dirname, '../../..');
 const PUBLIC_DIR = path.join(FRONTEND_ROOT, 'public');
 const APP_DIR = path.join(FRONTEND_ROOT, 'src/app');
 
-/** App Router のトップレベル・ルートセグメント（URL の最初のパス片になるもの）。 */
-const topLevelRouteSegments = (): string[] =>
+const routeSegmentsIn = (dir: string): string[] =>
   fs
-    .readdirSync(APP_DIR, { withFileTypes: true })
+    .readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     // route group「(name)」と私有フォルダ「_name」は URL セグメントにならない。
     // 動的セグメント「[...]」は任意文字列に一致するため名前比較の対象外
     // （optional catch-all がルートで衝突するのは public 側ではなく設計の問題）。
     .filter((name) => !name.startsWith('(') && !name.startsWith('_') && !name.startsWith('['));
+
+/**
+ * App Router のトップレベル・ルートセグメント（URL の最初のパス片になるもの）。
+ * ページは app/[locale]/ 配下にあるが、既定言語は接頭辞なしで配信されるため、
+ * その子も URL の最初のパス片になる。ロケール名（/en, /ja）自体も同様。
+ */
+const topLevelRouteSegments = (): string[] => [
+  ...routeSegmentsIn(APP_DIR),
+  ...routeSegmentsIn(path.join(APP_DIR, '[locale]')),
+  ...locales,
+];
 
 /** redirects() の source のトップレベルセグメント（`/:path*` 等のパラメータ片は除外）。 */
 const topLevelRedirectSourceSegments = async (): Promise<string[]> => {
@@ -51,11 +62,11 @@ describe('public/ vs top-level public URLs (CDN shadowing)', () => {
     expect(collisions).toEqual([]);
   });
 
-  it('sanity: the incident fixtures are in the collision set', async () => {
-    // ガードが空振りしないことの確認 — 事故当時の URL だった /ar8（現在は
-    // redirect source）と改名後の /ar（route）の両方が集合に居る限り、
-    // public/ar8 や public/ar を再作成すればこのスイートが落ちる。
+  it('sanity: the incident fixtures are in the collision set', () => {
+    // ガードが空振りしないことの確認 — 事故当時の URL を改名した /ar（route）が
+    // 集合に居る限り、public/ar を作ればこのスイートが落ちる。
     expect(topLevelRouteSegments()).toContain('ar');
-    expect(await topLevelRedirectSourceSegments()).toContain('ar8');
+    expect(topLevelRouteSegments()).toContain('api');
+    expect(topLevelRouteSegments()).toContain('en');
   });
 });

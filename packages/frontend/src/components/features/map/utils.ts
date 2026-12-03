@@ -13,10 +13,9 @@ export const MAP_CONFIG = {
  */
 export const RASTER_RENDER_VERSION = 'r1';
 
-// Error messages
+// Developer errors (user-facing copy lives in the Map message catalog)
 export const ERROR_MESSAGES = {
   HOOK_OUTSIDE_PROVIDER: 'useMapCapture must be used within MapCaptureProvider',
-  FAILED_TO_LOAD_MAP: 'Failed to load map',
 } as const;
 
 /**
@@ -112,14 +111,4 @@ export const isCacheValid = (
   duration: number = MAP_CONFIG.CACHE_DURATION,
 ): boolean => {
   return Date.now() - timestamp < duration;
-};
-
-/**
- * Creates alt text for map images
- * @param center - The map center coordinates [longitude, latitude]
- * @param zoom - The zoom level
- * @returns Descriptive alt text
- */
-export const createMapAltText = (center: [number, number], zoom: number): string => {
-  return `Map centered at ${center[1]}, ${center[0]} with zoom level ${zoom}`;
 };

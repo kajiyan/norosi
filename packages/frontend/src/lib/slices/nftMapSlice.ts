@@ -3,11 +3,13 @@ import {
   createAsyncThunk,
   PayloadAction,
   createSelector,
+  original,
   type ThunkAction,
   type Action,
 } from '@reduxjs/toolkit';
 import { Token } from '@/types/index';
 import type { ProcessedToken } from '@/types/mapTypes';
+import { hasPlaceholderTree, type TreeSelectionTarget } from '@/utils/treeSelection';
 import { processTokenData } from '@/utils/mapDataTransform';
 import { tokenCacheDB } from '@/lib/db/tokenCacheDB';
 import { isCutoffEnabled } from '@/lib/session/cutoffConfig';
@@ -41,7 +43,11 @@ export interface NFTMapState {
   // Tree highlight state
   selectedTreeId: string | null;
   selectedTreeTokenIds: string[];
-  treeTokensLoading: boolean;
+  /**
+   * The tree fetch allowed to set the highlight: a later tap or clear wins over one still in
+   * flight. null while nothing is in flight.
+   */
+  treeSelectionRequestId: string | null;
 
   // Issue #323 Phase 2: venue NFT-map session cutoff (stg only). cutoff = 0 means "unset"
   // (show all). status distinguishes idle/loading/ready/error so a config-fetch failure
@@ -72,7 +78,7 @@ const initialState: NFTMapState = {
   // Tree highlight state
   selectedTreeId: null,
   selectedTreeTokenIds: [],
-  treeTokensLoading: false,
+  treeSelectionRequestId: null,
 
   // Issue #323 Phase 2: session cutoff (idle until bootstrap fetches it on stg).
   sessionCutoffEpochSec: 0,
@@ -154,7 +160,7 @@ export interface SessionCutoffResponse {
  * becomes 'error' and the stored cutoff is left unchanged. `selectSessionVisibleTokens`
  * then keeps NFTs hidden and the bootstrap retries — it must never fall back to "show all".
  * `credentials: 'same-origin'` keeps the browser's cached Basic-auth header on the stg
- * edge (see lib/elevation/client.ts).
+ * edge (stg sits behind HTTP Basic auth).
  */
 export const fetchSessionCutoff = createAsyncThunk<
   SessionCutoffResponse,
@@ -206,9 +212,7 @@ export const fetchTokensForViewport = createAsyncThunk(
         return { tokens: [], h3Cells, viewport, fetchTime: currentTime };
       }
 
-      const { queryWithFallback, isUsingFallback } = await import(
-        '@/lib/graphql/queryWithFallback'
-      );
+      const { apolloClient } = await import('@/lib/graphql/client');
       const { getH3QueryForZoom } = await import('@/lib/graphql/queries');
 
       // Get zoom-adaptive query configuration
@@ -232,28 +236,19 @@ export const fetchTokensForViewport = createAsyncThunk(
           r12: h3Cells.r12.length,
           total: totalCells,
         },
-        usingFallback: isUsingFallback(),
       });
 
-      const { data: resultData, fromFallback } = await queryWithFallback({
+      const result = await apolloClient.query<Record<string, Token[]>>({
         query: queryConfig.query,
         variables,
         fetchPolicy: 'network-only', // Always fetch fresh data for viewport queries
         context: { signal },
       });
 
-      // Log if using fallback data
-      if (fromFallback) {
-        log.debug('📦 Using fallback data (Subgraph unavailable)');
-      }
-
-      const result = { data: resultData };
-
       // Debug logging
       log.debug('GraphQL query result:', {
         hasData: !!result.data,
         dataKeys: result.data ? Object.keys(result.data) : [],
-        fromFallback,
       });
 
       // Handle undefined or null data (e.g., when Subgraph is not deployed or has no tokens)
@@ -402,21 +397,38 @@ export const fetchTokensForViewport = createAsyncThunk(
 /**
  * Fetch all tokens in a tree for visual highlighting on map.
  * Merges tree tokens into Redux state so connection lines can be calculated.
+ * Given a `rootId` instead of a tree (a temporary signal whose root NFT isn't on the map),
+ * the subgraph resolves that NFT's tree first.
  */
 export const fetchTreeTokensForSelection = createAsyncThunk(
   'nftMap/fetchTreeTokensForSelection',
-  async ({ treeId }: { treeId: string }, { signal }) => {
-    const { queryWithFallback } = await import('@/lib/graphql/queryWithFallback');
-    const { GET_TREE_TOKENS } = await import('@/lib/graphql/queries');
+  async (target: TreeSelectionTarget, { signal }) => {
+    const { apolloClient } = await import('@/lib/graphql/client');
+    const { GET_TREE_TOKENS, GET_TOKEN_TREE_ID } = await import('@/lib/graphql/queries');
 
-    const { data } = await queryWithFallback({
+    let treeId: string;
+    if ('treeId' in target) {
+      treeId = target.treeId;
+    } else {
+      const { data: root } = await apolloClient.query<{ token: { treeId: string } | null }>({
+        query: GET_TOKEN_TREE_ID,
+        variables: { id: target.rootId },
+        // Not cached: a not-yet-indexed NFT answers null, which must not stick for the session
+        fetchPolicy: 'network-only',
+        context: { signal },
+      });
+      if (!root?.token) throw new Error(`Root token ${target.rootId} not found`);
+      treeId = String(root.token.treeId);
+    }
+
+    const { data } = await apolloClient.query<{ treeTokens?: Token[] }>({
       query: GET_TREE_TOKENS,
       variables: { treeId: parseInt(treeId) },
       fetchPolicy: 'cache-first',
       context: { signal },
     });
 
-    const tokens = (data.treeTokens ?? []) as Token[];
+    const tokens = data?.treeTokens ?? [];
     return { tokens, treeId };
   },
 );
@@ -427,20 +439,6 @@ const nftMapSlice = createSlice({
   reducers: {
     updateViewport: (state, action: PayloadAction<MapViewport>) => {
       state.viewport = action.payload;
-    },
-
-    setVisibleTokens: (state, action: PayloadAction<string[]>) => {
-      state.visibleTokenIds = action.payload;
-    },
-
-    clearTokens: (state) => {
-      state.tokens = {};
-      state.visibleTokenIds = [];
-      state.h3Cells = { r6: [], r8: [], r10: [], r12: [] };
-    },
-
-    clearError: (state) => {
-      state.error = null;
     },
 
     /**
@@ -478,33 +476,7 @@ const nftMapSlice = createSlice({
     clearTreeSelection: (state) => {
       state.selectedTreeId = null;
       state.selectedTreeTokenIds = [];
-      state.treeTokensLoading = false;
-    },
-
-    /**
-     * Insert a temporary (non-minted) token into the store.
-     * Used for local-only posts when wallet is not connected.
-     * NOTE: Does NOT save to IndexedDB - temporary tokens disappear on reload.
-     */
-    insertTemporaryToken: (state, action: PayloadAction<Token>) => {
-      const token = action.payload;
-
-      // Add token to the store
-      state.tokens[token.id] = token;
-
-      // Add to visible tokens if not already present
-      if (!state.visibleTokenIds.includes(token.id)) {
-        state.visibleTokenIds.push(token.id);
-      }
-
-      // NOTE: Do NOT save to IndexedDB - temporary tokens disappear on reload
-      // NOTE: Cache metadata (timestamps, H3 cells) tracked by nftMapCacheSlice via extraReducers
-
-      log.debug('Inserted temporary token:', {
-        tokenId: token.id,
-        coordinates: { lat: token.latitude, lon: token.longitude },
-        note: 'Will disappear on page reload',
-      });
+      state.treeSelectionRequestId = null; // a fetch still in flight may not bring it back
     },
   },
   extraReducers: (builder) => {
@@ -608,15 +580,11 @@ const nftMapSlice = createSlice({
         log.error('[cleanupIndexedDB] Failed to cleanup IndexedDB:', action.payload);
       })
       // Tree token fetch for highlight
-      .addCase(fetchTreeTokensForSelection.pending, (state) => {
-        state.treeTokensLoading = true;
+      .addCase(fetchTreeTokensForSelection.pending, (state, action) => {
+        state.treeSelectionRequestId = action.meta.requestId;
       })
       .addCase(fetchTreeTokensForSelection.fulfilled, (state, action) => {
         const { tokens, treeId } = action.payload;
-
-        state.selectedTreeId = treeId;
-        state.selectedTreeTokenIds = tokens.map((t) => t.id);
-        state.treeTokensLoading = false;
 
         // Merge tree tokens into store (don't overwrite existing fresher data)
         // Cache metadata tracked by nftMapCacheSlice via extraReducers
@@ -626,12 +594,32 @@ const nftMapSlice = createSlice({
           }
         });
 
+        // Only the latest request sets the highlight: a tap or clear that came after this
+        // fetch started has already decided what is selected. Its tokens are still merged.
+        if (action.meta.requestId === state.treeSelectionRequestId) {
+          state.selectedTreeId = treeId;
+          // The fetched NFTs plus the loaded ones of the tree: the result can be a cached one
+          // from before this session minted into the tree (the links are filtered by treeId,
+          // so membership must agree with them). A placeholder '0' is not tree 0. Read from
+          // the base state: the just-merged tokens are the fetched ones.
+          const loaded = Object.values(original(state.tokens) ?? {})
+            .filter((t) => t.treeId === treeId && !hasPlaceholderTree(t))
+            .map((t) => t.id);
+          state.selectedTreeTokenIds = Array.from(new Set([...tokens.map((t) => t.id), ...loaded]));
+          state.treeSelectionRequestId = null;
+        }
+
         // Add tree token IDs to visibleTokenIds for connection line calculation
         const tokenIds = tokens.map((t) => t.id);
         state.visibleTokenIds = Array.from(new Set([...state.visibleTokenIds, ...tokenIds]));
       })
       .addCase(fetchTreeTokensForSelection.rejected, (state, action) => {
-        state.treeTokensLoading = false;
+        if (action.meta.requestId === state.treeSelectionRequestId) {
+          // Drop the previous tree's highlight: it would dim the newly selected token
+          state.selectedTreeId = null;
+          state.selectedTreeTokenIds = [];
+          state.treeSelectionRequestId = null;
+        }
         log.warn('[fetchTreeTokensForSelection] Failed:', action.error.message);
       })
       // Cross-slice: remove evicted tokens when cache cleanup completes
@@ -653,16 +641,8 @@ const nftMapSlice = createSlice({
   },
 });
 
-export const {
-  updateViewport,
-  setVisibleTokens,
-  clearTokens,
-  clearError,
-  insertMintedToken,
-  insertTemporaryToken,
-  setSelectedToken,
-  clearTreeSelection,
-} = nftMapSlice.actions;
+export const { updateViewport, insertMintedToken, setSelectedToken, clearTreeSelection } =
+  nftMapSlice.actions;
 
 /**
  * Issue #323 Phase 2: dispatch `insertMintedToken` with the optimistic token's `createdAt`
@@ -732,18 +712,6 @@ export const selectSelectedTokenId = (state: { nftMap: NFTMapState }) =>
   state.nftMap.selectedTokenId;
 
 /**
- * Selector for raw selected token
- * Note: selectedTokenId is the GraphQL entity ID (token.id), set by handleTokenClick
- */
-export const selectSelectedToken = createSelector(
-  [selectNFTMapTokens, selectSelectedTokenId],
-  (tokens, selectedTokenId) => {
-    if (!selectedTokenId) return null;
-    return Object.values(tokens).find((t) => t.id === selectedTokenId) ?? null;
-  },
-);
-
-/**
  * Selector for processed selected token (with numeric fields)
  * Used by NFTDetailPanel for display
  *
@@ -768,7 +736,5 @@ export const selectProcessedSelectedToken = createSelector(
 export const selectSelectedTreeId = (state: { nftMap: NFTMapState }) => state.nftMap.selectedTreeId;
 export const selectSelectedTreeTokenIds = (state: { nftMap: NFTMapState }) =>
   state.nftMap.selectedTreeTokenIds;
-export const selectTreeTokensLoading = (state: { nftMap: NFTMapState }) =>
-  state.nftMap.treeTokensLoading;
 
 export default nftMapSlice.reducer;

@@ -2,17 +2,18 @@ import React from 'react';
 import { render, waitFor } from '@testing-library/react';
 import { Provider } from 'react-redux';
 
-import Home from '../[[...coords]]/page';
+import Home from '../[locale]/[[...coords]]/page';
 import { createTestStore } from '@/test-utils/createTestStore';
 import { tracker } from '@/lib/analytics';
+import { setArPermissionDenied, setViewMode } from '@/lib/slices/sensorSlice';
 
 // next/navigation
-let mockParams: { coords?: string[] } = {};
+let mockPathname = '/';
 jest.mock('next/navigation', () => ({
-  useParams: () => mockParams,
+  usePathname: () => mockPathname,
 }));
 
-// wagmi account status (drives the unrelated mint-intent effect; not the replay).
+// wagmi account status (drives the unrelated mint-intent effect).
 // createConfig/http/createStorage are needed because the Redux test store pulls
 // in src/lib/wagmi.ts at module load.
 let mockStatus = 'disconnected';
@@ -24,8 +25,7 @@ jest.mock('wagmi', () => ({
 }));
 
 // Heavy / irrelevant children mocked to keep the unit test focused on the
-// view_mode_changed replay seam. arBoundary is intentionally NOT mocked so the
-// real sessionStorage read-and-clear runs.
+// page's mount-time Redux resets.
 jest.mock('@/components/features/MapComponent', () => ({
   __esModule: true,
   default: () => <div data-testid="map-mock" />,
@@ -38,10 +38,6 @@ jest.mock('@/components/features/DateTimeStrip', () => ({
   __esModule: true,
   DateTimeStrip: () => <div />,
 }));
-jest.mock('@/components/features/InfoDialogContent', () => ({
-  __esModule: true,
-  InfoDialogContent: () => null,
-}));
 jest.mock('@/hooks/useDeviceOrientationSupport', () => ({
   useDeviceOrientationSupport: () => true,
 }));
@@ -52,55 +48,35 @@ jest.mock('@/hooks/useTimingTracker', () => ({
   useTimingTracker: () => undefined,
 }));
 
-// The replayed event carries the BUILD-time engine (AR_ENGINE): derive the
-// expectation from the same flag so the suite passes under both build flavors
-// (unset/onnx → 'onnx', NEXT_PUBLIC_AR_ENGINE=8thwall → '8thwall').
-const EXPECTED_AR_ENGINE = process.env.NEXT_PUBLIC_AR_ENGINE === '8thwall' ? '8thwall' : 'onnx';
-
-describe('app/[[...coords]]/page — view_mode_changed replay (map side)', () => {
+// Map ⇄ AR is a client-side navigation (Issue #386): Redux survives the switch,
+// so this page owns the resets a full reload used to perform implicitly.
+describe('app/[[...coords]]/page — mount-time Redux resets (map side)', () => {
   beforeEach(() => {
-    mockParams = {};
+    mockPathname = '/';
     mockStatus = 'disconnected';
-    try {
-      window.sessionStorage.removeItem('norosi.pendingViewModeChanged');
-      window.sessionStorage.removeItem('norosi.pendingMintIntent');
-    } catch {
-      /* ignore */
-    }
   });
 
   const vmCalls = (spy: jest.SpyInstance) =>
     spy.mock.calls.filter((c) => c[0] === 'view_mode_changed');
 
-  it('replays a pending view_mode_changed exactly once on mount, then clears it', async () => {
-    window.sessionStorage.setItem(
-      'norosi.pendingViewModeChanged',
-      JSON.stringify({ from: 'ar', to: 'map' }),
-    );
-    const trackSpy = jest.spyOn(tracker, 'track').mockImplementation(() => {});
-
+  it('asserts viewMode=map and clears a stale AR-permission denial, so the AR toggle comes back after an AR fallback', async () => {
     const store = createTestStore();
+    // What an AR-side fallback (camera / GPS / motion denial, context-loss
+    // threshold) leaves behind when it router.replace()s the user to the map.
+    store.dispatch(setViewMode('ar'));
+    store.dispatch(setArPermissionDenied(true));
+
     render(
       <Provider store={store}>
         <Home />
       </Provider>,
     );
 
-    await waitFor(() =>
-      expect(trackSpy).toHaveBeenCalledWith('view_mode_changed', {
-        from_mode: 'ar',
-        to_mode: 'map',
-        ar_engine: EXPECTED_AR_ENGINE,
-      }),
-    );
-    // Read-and-clear → fires exactly once and the key is consumed.
-    expect(vmCalls(trackSpy)).toHaveLength(1);
-    expect(window.sessionStorage.getItem('norosi.pendingViewModeChanged')).toBeNull();
-
-    trackSpy.mockRestore();
+    await waitFor(() => expect(store.getState().sensor.viewMode).toBe('map'));
+    expect(store.getState().sensor.arPermissionDenied).toBe(false);
   });
 
-  it('does NOT fire view_mode_changed on a direct load (no pending handoff)', async () => {
+  it('does NOT fire view_mode_changed on mount (the toggle fires it inline before navigating)', async () => {
     const trackSpy = jest.spyOn(tracker, 'track').mockImplementation(() => {});
 
     const store = createTestStore();

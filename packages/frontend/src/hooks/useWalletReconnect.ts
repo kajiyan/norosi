@@ -11,9 +11,8 @@ interface WalletReconnectState {
 }
 
 /**
- * @param enabled When false, no reconnection is attempted. Experiment #169 passes
- *   `isResolved && !disableWalletAutoConnect` so condition A never auto-reconnects
- *   (and reconnect waits until the condition resolves). Defaults to true.
+ * @param enabled When false, no reconnection is attempted. WalletReconnectProvider passes
+ *   `mounted` so the attempt waits one render behind wagmi's native reconnect. Defaults to true.
  */
 export const useWalletReconnect = (enabled = true): WalletReconnectState => {
   const { isConnected, isReconnecting, isConnecting } = useAccount();
@@ -54,7 +53,6 @@ export const useWalletReconnect = (enabled = true): WalletReconnectState => {
         } else {
           // Connector no longer available, clean up
           safeStorage.removeItem(STORAGE_KEYS.WALLET_CONNECTOR);
-          safeStorage.removeItem(STORAGE_KEYS.WALLET_CONNECTED);
         }
       }
     } catch (error) {
@@ -64,7 +62,6 @@ export const useWalletReconnect = (enabled = true): WalletReconnectState => {
 
       // Clear invalid connector data on failure
       safeStorage.removeItem(STORAGE_KEYS.WALLET_CONNECTOR);
-      safeStorage.removeItem(STORAGE_KEYS.WALLET_CONNECTED);
     } finally {
       attemptInFlightRef.current = false;
       setHasAttemptedReconnect(true);
@@ -72,7 +69,7 @@ export const useWalletReconnect = (enabled = true): WalletReconnectState => {
   }, [reconnectAsync]);
 
   // Attempt reconnection on mount if not connected and haven't attempted yet.
-  // #169: gated by `enabled` (off for condition A and until the condition resolves).
+  // Gated by `enabled` (held for the first render — see WalletReconnectProvider).
   // #135: also stand down while wagmi is already `connecting` (native reconnect on mount
   // or a manual connect) — the core sets status='connecting' (not 'reconnecting') when
   // there's no prior `current` connection, which `isReconnecting` alone would miss.

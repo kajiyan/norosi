@@ -1,0 +1,37 @@
+{
+  "overview": {
+    "title": "Overview",
+    "lead": "You were there.\nSomething crossed your mind.\nYou wanted to tell someone.\nNow you can leave those few words right where you stood.",
+    "body": "Someday, someone might find them.\nAnd that someone might carry the beacon on to another place.\nYour words, the place, and the connections that grow from there:\nhere, they can all be kept together.",
+    "nameNote": "* In Japanese, NOROSI (狼煙) means “signal fire.”"
+  },
+  "ways": {
+    "title": "Two ways to light a beacon",
+    "fades": {
+      "title": "1. A beacon that fades",
+      "body": "Anyone can light one right away. Add a message, and a beacon rises on the map at your current location. After 24 hours, it quietly fades away, like real smoke."
+    },
+    "lasts": {
+      "title": "2. A beacon that lasts",
+      "body": "Connect your wallet before lighting one, and your beacon is minted on the blockchain as an NFT. Your location, your message, and a color determined by the day’s weather are recorded permanently, and it never fades."
+    }
+  },
+  "connections": {
+    "title": "This NFT grows through connections",
+    "body": "By referencing other beacons, and by being referenced in return, your beacon becomes part of a growing web of relationships. The more connections it gathers, the richer the waves of smoke depicted in the NFT become. Those connections themselves transform the artwork.",
+    "lineage": "When you relay a beacon, its color flows into your new beacon's waves of smoke.\nOne, then another. Line them up in the order they connected, and even when different people own them, the colors carry on without a break.\nAs if you were painting a single picture scroll with people you've never met."
+  },
+  "beforeClosing": {
+    "quote": "“I’m here.”",
+    "body": "Somewhere, someone might answer that small voice."
+  },
+  "closing": "Light your beacon.",
+  "privacyLink": "Privacy Policy",
+  "languageSwitchFailed": "Could not switch languages. Please try again.",
+  "aria": {
+    "weatherChart": "Weather color palette: 13 weather types each mapped to a signature color used for permanent beacons",
+    "connectionsDiagram": "How connections change the smoke: an NFT with 0–4 connections has a thin wisp of smoke, while one with 100+ has rich, spreading waves",
+    "language": "Language",
+    "lineageDiagram": "How NFTs connect: NFTs lined up in the order the relay was passed along. The smoke inherits the color of the beacon it relayed and flows from one NFT into the next"
+  }
+}

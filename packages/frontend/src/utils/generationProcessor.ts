@@ -66,23 +66,3 @@ export function processGenerationData(tokens: Token[]): GenerationProcessorResul
     },
   };
 }
-
-export function findTokenById(generations: GenerationGroup[], tokenId: string): Token | null {
-  for (const generation of generations) {
-    const token = generation.tokens.find((token) => token.id === tokenId);
-    if (token) return token;
-  }
-  return null;
-}
-
-export function getGenerationStats(generations: GenerationGroup[]) {
-  return {
-    totalGenerations: generations.length,
-    totalTokens: generations.reduce((sum, gen) => sum + gen.count, 0),
-    generationsData: generations.map((gen) => ({
-      generation: gen.generation,
-      count: gen.count,
-      percentage: 0, // Will be calculated after total is known
-    })),
-  };
-}

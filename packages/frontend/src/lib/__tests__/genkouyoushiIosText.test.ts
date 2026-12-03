@@ -7,7 +7,8 @@ import {
   truncateManualToGrid,
   clampManualToGrid,
   truncateManualToUtf16Units,
-  isCollapsedDeletionAtAutoBreak,
+  applyIdleEdit,
+  applyDomEdit,
 } from '../genkouyoushiIosText';
 import {
   wrapAndMap,
@@ -392,55 +393,161 @@ describe('deleteCellBeforeUtf16 / deleteCellAtUtf16（UTF-16 caret のセル単�
   });
 });
 
-describe('isCollapsedDeletionAtAutoBreak（行境界の native 委譲例外判定）', () => {
-  // '123456789A' → rendered '123456789\nA'（unit 9 が auto-break）
-  const auto = buildIosWrapMapsUtf16('123456789A', COLS, ROWS);
-  // '12\n34' → rendered 同一（unit 2 が manual '\n'）
-  const manual = buildIosWrapMapsUtf16('12\n34', COLS, ROWS);
-  // '123456789\n' → rendered '123456789\n\n'（unit 9 = auto、unit 10 = manual）
-  const autoThenManual = buildIosWrapMapsUtf16('123456789\n', COLS, ROWS);
+describe('applyIdleEdit / applyDomEdit（非 composition の native 編集の DOM 差分同期）', () => {
+  const edit = (
+    prev: string,
+    dom: string,
+    sel: number,
+    inputType = '',
+    preEditSelection: { start: number; end: number } | null = null,
+  ) => applyDomEdit(prev, dom, sel, inputType, preEditSelection, COLS, ROWS);
 
-  it('auto-break 直後の Backspace / 直前の Delete を検出する', () => {
-    expect(isCollapsedDeletionAtAutoBreak(auto, 10, 10, 'deleteContentBackward')).toBe(true);
-    expect(isCollapsedDeletionAtAutoBreak(auto, 9, 9, 'deleteContentForward')).toBe(true);
+  it('自動改行だけを選択して Backspace / Delete / cut しても隣接セルは消えない（編集前 selection が非 collapsed）', () => {
+    // rendered '123456789\nA' の unit 9（auto '\n'）だけを選択 → native は '\n' を消して DOM '123456789A'
+    const selected = { start: 9, end: 10 };
+    for (const inputType of ['deleteContentBackward', 'deleteContentForward', 'deleteByCut']) {
+      const r = edit('123456789A', '123456789A', 9, inputType, selected);
+      expect(r.manual).toBe('123456789A'); // 選択範囲に本文は無かった → 不変
+      expect(r.renderedText).toBe('123456789\nA'); // DOM は canonical に戻す
+    }
   });
 
-  it('通常文字に隣接する削除は対象外', () => {
-    expect(isCollapsedDeletionAtAutoBreak(auto, 9, 9, 'deleteContentBackward')).toBe(false); // 前は '9'
-    expect(isCollapsedDeletionAtAutoBreak(auto, 10, 10, 'deleteContentForward')).toBe(false); // 位置は 'A'
-    expect(isCollapsedDeletionAtAutoBreak(auto, 5, 5, 'deleteContentBackward')).toBe(false);
+  it('auto + manual の連続改行で auto 側だけを選択して削除しても manual 改行は残る（selection から直接写像）', () => {
+    // rendered '123456789\n\nA'（unit 9 = auto, 10 = manual）。(9,10) を選択して削除 → DOM '123456789\nA'。
+    // diff は共通 prefix に先頭の '\n' を含めるため manual 側（unit 10）の削除と誤認し、
+    // 見た目は同じまま本文の改行が消えていた（Codex 2 巡目）
+    for (const inputType of ['deleteContentBackward', 'deleteContentForward', 'deleteByCut']) {
+      const r = edit('123456789\nA', '123456789\nA', 9, inputType, { start: 9, end: 10 });
+      expect(r.manual).toBe('123456789\nA');
+      expect(r.renderedText).toBe('123456789\n\nA');
+      expect(r.renderedCaret).toBe(10); // 選択開始位置（auto '\n' の後）
+    }
   });
 
-  it('manual 改行への削除は native 委譲のまま（diff が正しく写像する）', () => {
-    expect(isCollapsedDeletionAtAutoBreak(manual, 3, 3, 'deleteContentBackward')).toBe(false);
-    expect(isCollapsedDeletionAtAutoBreak(manual, 2, 2, 'deleteContentForward')).toBe(false);
+  it('auto + manual の連続改行で manual 側だけを選択して削除すれば manual 改行が消える', () => {
+    const r = edit('123456789\nA', '123456789\nA', 10, 'deleteContentBackward', {
+      start: 10,
+      end: 11,
+    });
+    expect(r.manual).toBe('123456789A');
+    expect(r.renderedText).toBe('123456789\nA');
   });
 
-  it('auto + manual 連続改行では auto 側だけを検出する', () => {
-    expect(isCollapsedDeletionAtAutoBreak(autoThenManual, 10, 10, 'deleteContentBackward')).toBe(
-      true,
-    ); // unit 9 = auto
-    expect(isCollapsedDeletionAtAutoBreak(autoThenManual, 11, 11, 'deleteContentBackward')).toBe(
-      false,
-    ); // unit 10 = manual
-    expect(isCollapsedDeletionAtAutoBreak(autoThenManual, 9, 9, 'deleteContentForward')).toBe(true);
-    expect(isCollapsedDeletionAtAutoBreak(autoThenManual, 10, 10, 'deleteContentForward')).toBe(
-      false,
-    );
+  it('選択削除でも DOM が「selection だけが消えた形」でなければ diff に倒す（stale な selection）', () => {
+    // selection は (9,10) だが実際には 'A' まで消えている
+    const r = edit('123456789A', '123456789', 9, 'deleteContentBackward', { start: 9, end: 10 });
+    expect(r.manual).toBe('123456789');
   });
 
-  it('範囲選択・端・他 inputType は対象外', () => {
-    expect(isCollapsedDeletionAtAutoBreak(auto, 9, 11, 'deleteContentBackward')).toBe(false);
-    expect(isCollapsedDeletionAtAutoBreak(auto, 0, 0, 'deleteContentBackward')).toBe(false);
+  it('編集前 selection が collapsed で削除位置と一致すれば補正する', () => {
     expect(
-      isCollapsedDeletionAtAutoBreak(
-        auto,
-        auto.renderedText.length,
-        auto.renderedText.length,
-        'deleteContentForward',
-      ),
-    ).toBe(false);
-    expect(isCollapsedDeletionAtAutoBreak(auto, 10, 10, 'deleteWordBackward')).toBe(false);
+      edit('123456789A', '123456789A', 9, 'deleteContentBackward', { start: 10, end: 10 }).manual,
+    ).toBe('12345678A');
+    expect(
+      edit('123456789A', '123456789A', 9, 'deleteContentForward', { start: 9, end: 9 }).manual,
+    ).toBe('123456789');
+  });
+
+  it('編集前 selection が別位置（stale）なら補正せず DOM を戻すだけ（誤削除より無反応を選ぶ）', () => {
+    const r = edit('123456789A', '123456789A', 9, 'deleteContentBackward', { start: 5, end: 5 });
+    expect(r.manual).toBe('123456789A');
+    expect(r.renderedText).toBe('123456789\nA');
+  });
+
+  it('文中挿入で auto-break の位置がずれても manual に改行が混入せず caret が挿入直後に残る', () => {
+    // 12 文字: rendered 'あいうえおかきくけ\nこさし'。3 文字目に「ん」を native 挿入すると
+    // DOM は 'あいんうえおかきくけ\nこさし'（旧 auto-break が col 10 に残留）
+    const r = edit('あいうえおかきくけこさし', 'あいんうえおかきくけ\nこさし', 3, 'insertText');
+    expect(r.manual).toBe('あいんうえおかきくけこさし');
+    expect(r.renderedText).toBe('あいんうえおかきく\nけこさし');
+    expect(r.renderedCaret).toBe(3);
+  });
+
+  it('行頭 Backspace（native は auto-break だけ消す）を直前セルの削除として補正する', () => {
+    // '123456789A' → DOM '123456789\nA'。2 行目先頭で Backspace → DOM '123456789A'
+    const r = edit('123456789A', '123456789A', 9, 'deleteContentBackward');
+    expect(r.manual).toBe('12345678A');
+    expect(r.renderedText).toBe('12345678A');
+    expect(r.renderedCaret).toBe(8);
+  });
+
+  it('行末 Delete（native は auto-break だけ消す）を当該セルの削除として補正する', () => {
+    const r = edit('123456789A', '123456789A', 9, 'deleteContentForward');
+    expect(r.manual).toBe('123456789');
+    expect(r.renderedCaret).toBe(9);
+  });
+
+  it('deleteWordBackward 等の delete* でも auto-break 単独削除は補正する', () => {
+    expect(edit('123456789A', '123456789A', 9, 'deleteWordBackward').manual).toBe('12345678A');
+  });
+
+  it('inputType が無い削除は補正せず DOM を rendered に戻すだけ（jsdom の素の input）', () => {
+    const r = edit('123456789A', '123456789A', 9);
+    expect(r.manual).toBe('123456789A');
+    expect(r.renderedText).toBe('123456789\nA');
+  });
+
+  it('手動改行の Backspace は diff が manual の変化として写像するので補正しない', () => {
+    const r = edit('12\n34', '1234', 2, 'deleteContentBackward');
+    expect(r.manual).toBe('1234');
+    expect(r.renderedCaret).toBe(2);
+  });
+
+  it('auto + manual の連続改行 "\\n\\n" で 2 行目の Backspace は空行（manual 改行）を消す', () => {
+    // rendered '123456789\n\nA'（unit 9 = auto, 10 = manual）。unit 10 の後で Backspace →
+    // DOM '123456789\nA'。共通 prefix が先頭の '\n' を含むため diff は manual 側の削除になる
+    // （旧 W3 はセル '9' を消していた。空行が消える方が自然なのでこの挙動を固定する）
+    const r = edit('123456789\nA', '123456789\nA', 9, 'deleteContentBackward');
+    expect(r.manual).toBe('123456789A');
+    expect(r.renderedText).toBe('123456789\nA');
+    expect(r.renderedCaret).toBe(10);
+  });
+
+  it('auto-break を跨ぐ範囲削除は manual の範囲として写像される', () => {
+    // '123456789AB' → DOM '123456789\nAB'。units 8..11（'9\nA'）を選択削除 → '12345678B'
+    const r = edit('123456789AB', '12345678B', 8, 'deleteContentBackward');
+    expect(r.manual).toBe('12345678B');
+    expect(r.renderedCaret).toBe(8);
+  });
+
+  it('native の書記素単位削除（絵文字 1 打）をそのまま受け入れる', () => {
+    const r = edit('あ😀い', 'あい', 1, 'deleteContentBackward');
+    expect(r.manual).toBe('あい');
+    expect(r.renderedCaret).toBe(1);
+  });
+
+  it('編集前 DOM が未シード（空）だと全文置換と解釈される — W1 の DOM シードが前提', () => {
+    expect(edit('abc', '', 0, 'deleteContentBackward').manual).toBe('');
+    expect(edit('abc', 'x', 1, 'insertText').manual).toBe('x');
+  });
+
+  it('手動改行が rows-1 を超える編集は拒否して prevManual を返し caret を挿入位置に戻す', () => {
+    const prev = '1\n2\n3\n4\n5\n6'; // 6 行ちょうど
+    const r = edit(prev, '1\n2\n3\n4\n5\n\n6', 11, 'insertLineBreak'); // '5' の後に Enter
+    expect(r.manual).toBe(prev);
+    expect(r.renderedText).toBe(prev);
+    expect(r.renderedCaret).toBe(10);
+  });
+
+  it('上限超過のペーストはセル/units 上限で截断し caret を末尾に置く', () => {
+    const r = edit('', 'x'.repeat(60), 60, 'insertFromPaste');
+    expect(r.manual).toBe('x'.repeat(54));
+    expect(r.renderedCaret).toBe(r.renderedText.length);
+  });
+
+  it('applyIdleEdit は un-normalized な snapshot（iOS rebase 後）でも auto-break 補正が効く', () => {
+    const first = applyCompositionDiff(
+      createBaselineSnapshot('123456789AB', COLS, ROWS),
+      '一456789\nAB',
+    );
+    const rebased = {
+      domValue: '一456789\nAB', // unit 7 の '\n' は auto（domToManual 非前進）
+      manualText: first.manualText,
+      domToManualUtf16: first.domToManualUtf16,
+    };
+    const r = applyIdleEdit(rebased, '一456789AB', 7, 'deleteContentBackward');
+    expect(r.manualText).toBe('一45678AB');
+    expect(r.manualCaret).toBe(6);
   });
 });
 

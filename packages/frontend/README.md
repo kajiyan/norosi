@@ -64,9 +64,6 @@ cd <repository-name>
 
 # 全パッケージの依存関係をインストール
 pnpm install
-
-# 依存パッケージをビルド
-pnpm types:build
 ```
 
 ### ステップ3: WalletConnect の設定
@@ -288,6 +285,24 @@ Origin not found on Allowlist
 
 **対処**: WalletConnect Cloudで `https://localhost:3443` を許可リストに追加
 
+#### ❌ 地図にトークンが出ない
+
+地図は次の場合にトークンを取り直さず、コンソールに理由を出します。
+
+- 表示範囲の四辺がどれも、前回から 0.001°（約 111 m）を超えて動いていない → `[h3Utils] ⚠️ Viewport change too small …`（`src/utils/h3Utils.ts` の `hasSignificantViewportChange()`。しきい値は `useNFTMapViewport` の `significantChangeThreshold`）
+- 4 つの解像度すべてで、前回の H3 セルと 50% 以上重なっている → `[h3Utils] ⚠️ Query skipped due to high overlap …`（同じファイルの `optimizeH3Queries()`）
+- H3 セルが前回と同じ、または前回の取得から 500 ms 以内 → `[nftMap] ❌ NFT fetch skipped: no new H3 cells …` / `[nftMap] ❌ NFT fetch debounced …`（`src/lib/slices/nftMapSlice.ts` の `fetchTokensForViewport` の `condition`）
+
+`[nftMap]` の行は debug レベルなので、本番ビルドでは出ません。`localStorage.setItem('NOROSI_LOG_LEVEL', 'debug')` を実行してから再読み込みすると出ます。
+
+Amoy（`NEXT_PUBLIC_CHAIN_ID=80002`）では会場用の表示 cutoff（#323）が効きます。cutoff より前にミントしたトークンは出ません。`/api/config` から cutoff を取れるまでは（取得に失敗したときも）、トークンは 1 件も出ません。
+
+どれにも当たらないのに 0 件なら、サブグラフを確かめます。
+
+- `.env.local` の `NEXT_PUBLIC_AMOY_SUBGRAPH_URL` が今の endpoint か（下の「環境変数の設定」）
+- The Graph Studio で同期が終わっているか
+- `packages/subgraph/config/amoy.json` の `address` と `startBlock` がコントラクトと合っているか
+
 ## 最新の環境設定（V3.7.0 / Subgraph V3.8.0 対応）
 
 このプロジェクトは最新のコントラクト（V3.7.0）とSubgraph（V3.8.0）に対応しています。
@@ -300,14 +315,14 @@ Origin not found on Allowlist
 # WalletConnect Project ID（必須）
 NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=あなたのProject ID
 
-# コントラクトアドレス（V4.1）
-NEXT_PUBLIC_CONTRACT_ADDRESS=0xE6039D476D85098A61Fc7aB60aB78439852C5B83
+# コントラクトアドレス（Amoy V5.0）
+NEXT_PUBLIC_CONTRACT_ADDRESS=0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0
 
-# Subgraph URL — V4.1 contract で再公開した endpoint（clean-account slug norosi-dev、2026-06-09 cut over）。
-# 旧 v4.0 endpoint は廃止 V4.0 contract を index するため、V4.1 contract と併用しない
-#（併用すると V4.1 の mint が collection/history/detail に表示されない）。詳細は .env.example。
-# 廃止 v4.0 endpoint（参考）: https://api.studio.thegraph.com/query/112389/geo-relational-nft-amoy/v4.0
-NEXT_PUBLIC_AMOY_SUBGRAPH_URL=https://api.studio.thegraph.com/query/1754823/norosi-dev/v4.2
+# Subgraph URL — V5.0 のコントラクトを読む版（slug norosi-dev の v5.0、2026-11-12 に切替）。
+# Studio は新しい版が配備されると前の版を止める（…/v4.1 はすでに応答しない。…/v4.2 もいずれ止まる）ので、
+# 古い版の URL は使わない。
+# 別のコントラクトを読む endpoint を指すと、このコントラクトのミントが一覧・履歴・詳細に出ない。
+NEXT_PUBLIC_AMOY_SUBGRAPH_URL=https://api.studio.thegraph.com/query/1754823/norosi-dev/v5.0
 
 # ネットワーク設定
 NEXT_PUBLIC_CHAIN_ID=80002  # Polygon Amoy Testnet
@@ -518,7 +533,6 @@ frontend/
 - **TypeScript** - 型安全性
 - **Jest** - テストランナー
 - **React Testing Library** - React コンポーネントテスト
-- **@norosi/types** - 共有型定義（モノレポ内パッケージ）
 
 ## スクリプト
 
@@ -571,51 +585,11 @@ pnpm test:coverage
 
 ```text
 src/
-├── app/
-│   └── page.test.tsx                 # ホームページのテスト
-├── components/
-│   └── __tests__/
-│       └── ConnectWallet.test.tsx    # ウォレット接続コンポーネントのテスト
-└── lib/
-    └── __tests__/
-        ├── providers.test.tsx         # プロバイダーのテスト
-        └── wagmi.test.ts              # Wagmi設定のテスト
+├── app/**/__tests__/                 # ページ・API ルートのテスト
+├── components/**/__tests__/          # コンポーネントのテスト
+├── hooks/__tests__/                  # フックのテスト
+└── lib/**/__tests__/                 # ロジックのテスト
 ```
-
-### テストカバレッジ
-
-現在、以下の機能についてテストが実装されています：
-
-#### ホームページ (`src/app/page.test.tsx`)
-
-- ✅ ConnectButtonコンポーネントが表示される
-- ✅ Next.jsロゴが表示される
-- ✅ ページコンテンツが表示される
-- ✅ 「Deploy now」リンクが表示される
-- ✅ 「Read our docs」リンクが表示される
-- ✅ フッターリンクが表示される
-
-#### ウォレット接続機能 (`src/components/__tests__/ConnectWallet.test.tsx`)
-
-- ✅ ウォレットが接続されていない時に接続ボタンが表示される
-- ✅ ウォレットが接続されている時に接続状態が表示される
-- ✅ 接続ボタンのクリックイベントを処理する
-- ✅ 接続中にローディング状態が表示される
-- ✅ 接続時にネットワーク情報が表示される
-- ✅ 切断機能を処理する
-- ✅ 接続失敗時にエラー状態が表示される
-
-#### Wagmi設定 (`src/lib/__tests__/wagmi.test.ts`)
-
-- ✅ configが定義されている
-- ✅ 正しいアプリ名が設定されている
-- ✅ 正しいプロジェクトIDが設定されている
-- ✅ mainnetとsepoliaチェーンをサポートしている
-
-#### プロバイダー (`src/lib/__tests__/providers.test.tsx`)
-
-- ✅ 子要素が正しくレンダリングされる
-- ✅ 子要素が必要な全てのプロバイダーでラップされる
 
 ### テスト作成のガイドライン
 
@@ -720,7 +694,7 @@ src/
 
 **症状**: `pnpm dev:ssl` がエラーなく起動しているように見えるのに、HTTPS 経由
 （`https://localhost:3443`）のリクエストだけ **rate-limit を持つ API**
-（`/api/signals` `/api/elevation` `/api/weather` `/api/signature`
+（`/api/signals` `/api/weather` `/api/signature`
 `/api/auth/{nonce,status,verify,logout}`）で 503 (`SERVICE_UNAVAILABLE`) を返す。
 
 **原因**: 別プロセス（例えば古い `pnpm start` = `next start`）が `:3000` を
@@ -938,27 +912,11 @@ pnpm dev:ssl
    pnpm typecheck
    ```
 
-4. **段階的にビルド**:
+4. **ビルドで確認**:
    ```bash
-   # ルートディレクトリから各パッケージを順番にビルド
-   pnpm types:build
+   # ルートディレクトリから
    pnpm frontend:build
    ```
-
-### モノレポの型依存関係
-
-**症状**: フロントエンドで `@norosi/types` の型が認識されない
-
-**原因**: 依存パッケージがビルドされていない
-
-**対処方法**:
-
-```bash
-# ルートディレクトリから依存パッケージをビルド
-cd ../..
-pnpm types:build
-pnpm frontend:build
-```
 
 ### パフォーマンスの問題
 
@@ -993,7 +951,6 @@ pnpm frontend:build
 
 - [ルートREADME](../../README.md): プロジェクト全体の概要
 - [CLAUDE.md](../../CLAUDE.md): 技術ドキュメント
-- [packages/types/README.md](../types/README.md): 型定義パッケージ
 - [packages/contracts/](../contracts/): スマートコントラクト
 
 ## ライセンス

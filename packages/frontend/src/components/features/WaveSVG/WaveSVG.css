@@ -93,16 +93,6 @@
 }
 
 /* ============================================
-   Static mode (colorIndex == 13)
-   Hides all animated elements
-   ============================================ */
-
-.wave-svg--static .wave-svg__main,
-.wave-svg--static .wave-svg__parent {
-  display: none;
-}
-
-/* ============================================
    Accessibility: Reduced Motion
    ============================================ */
 

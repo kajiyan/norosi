@@ -1,12 +1,8 @@
 /**
  * Platform UA helpers shared across features.
  *
- * `isMobileDevice` was extracted from `useVideoStream.ts` (its original home)
- * so that non-AR chunks can import it without pulling in three.js — that hook's
- * module top-level does `import * as THREE from 'three'` and the package has no
- * `sideEffects` field, so importing from there drags three.js into any consumer
- * chunk. `useVideoStream.ts` re-exports this function, keeping existing AR
- * consumers (`Ar8NftBridge.tsx`) source-compatible.
+ * Kept in this three.js-free module so non-AR chunks can import it without pulling
+ * in three.js.
  *
  * Both helpers are SSR-safe (return `false` without `navigator`), but they are
  * UA snapshots — call them inside effects/handlers, not at module scope.

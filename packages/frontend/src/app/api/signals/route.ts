@@ -9,6 +9,9 @@ import {
   type RateLimitSuccessHeaders,
 } from '@/lib/rateLimit/response';
 import { haversineDistance } from '@/utils/gpsUtils';
+import { MAX_RELAY_DISTANCE_M } from '@/utils/norosiObservation';
+import { graphBytesHexToTokenId } from '@/utils/tokenId';
+import { decodeTokenIdCoordinates } from '@/lib/validation/encodedTokenId';
 import {
   createSignalIdempotently,
   findIdempotentSignal,
@@ -22,7 +25,6 @@ import {
 
 const MAX_MESSAGE_LENGTH = 54;
 const MAX_PARENT_ID_LENGTH = 256;
-const MAX_PARENT_DISTANCE_M = 30000; // 30km — above theoretical Venn max (~27km clear night)
 const NO_STORE = { 'Cache-Control': 'no-store' } as const;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type SignalResponseExtraHeaders = {
@@ -56,6 +58,10 @@ function postJson(
 
 /**
  * POST /api/signals — Create a new ephemeral signal
+ *
+ * Error bodies carry a machine-readable `code` next to the English `error`/`message` (#50
+ * PR9b); the app shows its own copy per code (list in docs/i18n.md). The shared rate-limit
+ * 429/503 bodies are unchanged: their `error` is already a code and the app shows no prose.
  */
 export async function POST(request: NextRequest) {
   const requestId = crypto.randomUUID();
@@ -79,6 +85,7 @@ export async function POST(request: NextRequest) {
         {
           error: 'INVALID_IDEMPOTENCY_KEY',
           message: 'A valid UUID v4 Idempotency-Key header is required',
+          code: 'INVALID_IDEMPOTENCY_KEY',
           requestId,
         },
         400,
@@ -92,7 +99,7 @@ export async function POST(request: NextRequest) {
       parsedBody = await request.json();
     } catch {
       return postJson(
-        { error: 'Invalid JSON body', requestId },
+        { error: 'Invalid JSON body', code: 'INVALID_REQUEST', requestId },
         400,
         requestId,
         successRateLimitHeaders,
@@ -100,7 +107,7 @@ export async function POST(request: NextRequest) {
     }
     if (parsedBody === null || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
       return postJson(
-        { error: 'JSON body must be an object', requestId },
+        { error: 'JSON body must be an object', code: 'INVALID_REQUEST', requestId },
         400,
         requestId,
         successRateLimitHeaders,
@@ -122,7 +129,7 @@ export async function POST(request: NextRequest) {
       longitude > 180
     ) {
       return postJson(
-        { error: 'Invalid coordinates', requestId },
+        { error: 'Invalid coordinates', code: 'INVALID_REQUEST', requestId },
         400,
         requestId,
         successRateLimitHeaders,
@@ -132,7 +139,11 @@ export async function POST(request: NextRequest) {
     // Validate and sanitize message
     if (typeof message !== 'string' || message.length < 1 || message.length > MAX_MESSAGE_LENGTH) {
       return postJson(
-        { error: `Message must be 1-${MAX_MESSAGE_LENGTH} characters`, requestId },
+        {
+          error: `Message must be 1-${MAX_MESSAGE_LENGTH} characters`,
+          code: 'INVALID_REQUEST',
+          requestId,
+        },
         400,
         requestId,
         successRateLimitHeaders,
@@ -145,21 +156,25 @@ export async function POST(request: NextRequest) {
       .trim();
     if (sanitizedMessage.length < 1) {
       return postJson(
-        { error: 'Message cannot be empty after sanitization', requestId },
+        { error: 'Message cannot be empty after sanitization', code: 'EMPTY_MESSAGE', requestId },
         400,
         requestId,
         successRateLimitHeaders,
       );
     }
 
-    // Validate the request-level parent reference before hashing. Existence,
-    // expiry and distance are mutable checks and intentionally happen only on
-    // an idempotency miss.
+    // Validate the request-level parent reference before hashing. A signal
+    // parent's existence, expiry and distance are mutable checks and
+    // intentionally happen only on an idempotency miss.
     const hasParentId = parentId !== undefined && parentId !== null;
     const hasParentType = parentType !== undefined && parentType !== null;
     if (hasParentId !== hasParentType) {
       return postJson(
-        { error: 'parentId and parentType must be provided together', requestId },
+        {
+          error: 'parentId and parentType must be provided together',
+          code: 'INVALID_REQUEST',
+          requestId,
+        },
         400,
         requestId,
         successRateLimitHeaders,
@@ -176,7 +191,7 @@ export async function POST(request: NextRequest) {
         parentId.length > MAX_PARENT_ID_LENGTH
       ) {
         return postJson(
-          { error: 'parentId must be a non-empty string', requestId },
+          { error: 'parentId must be a non-empty string', code: 'INVALID_REQUEST', requestId },
           400,
           requestId,
           successRateLimitHeaders,
@@ -184,7 +199,7 @@ export async function POST(request: NextRequest) {
       }
       if (parentType !== 'nft' && parentType !== 'signal') {
         return postJson(
-          { error: 'parentType must be "nft" or "signal"', requestId },
+          { error: 'parentType must be "nft" or "signal"', code: 'INVALID_REQUEST', requestId },
           400,
           requestId,
           successRateLimitHeaders,
@@ -193,11 +208,37 @@ export async function POST(request: NextRequest) {
       normalizedParentId = parentId;
       normalizedParentType = parentType;
 
+      // An NFT parent's position is encoded in its id (the subgraph's
+      // little-endian Bytes of the tokenId), so its distance cap is a pure
+      // request check, unlike a signal parent's (looked up below).
+      if (parentType === 'nft') {
+        const tokenId = graphBytesHexToTokenId(parentId);
+        const parentCoords = tokenId ? decodeTokenIdCoordinates(tokenId) : null;
+        if (!parentCoords) {
+          return postJson(
+            { error: 'parentId must be a NOROSI token id', code: 'INVALID_REQUEST', requestId },
+            400,
+            requestId,
+            successRateLimitHeaders,
+          );
+        }
+        // `!(d <= max)` fails closed: a NaN distance is rejected, not waved through.
+        if (!(haversineDistance({ latitude, longitude }, parentCoords) <= MAX_RELAY_DISTANCE_M)) {
+          return postJson(
+            { error: 'Parent NFT is too far away', code: 'PARENT_TOO_FAR', requestId },
+            400,
+            requestId,
+            successRateLimitHeaders,
+          );
+        }
+      }
+
       if (parentType === 'signal') {
         if (!parentH3r8 || typeof parentH3r8 !== 'string' || !isValidCell(parentH3r8)) {
           return postJson(
             {
               error: 'Valid parentH3r8 is required when chaining to a signal',
+              code: 'INVALID_REQUEST',
               requestId,
             },
             400,
@@ -252,7 +293,7 @@ export async function POST(request: NextRequest) {
       parentSignalData = await getSignal(normalizedParentH3r8, normalizedParentId);
       if (!parentSignalData) {
         return postJson(
-          { error: 'Parent signal not found or expired', requestId },
+          { error: 'Parent signal not found or expired', code: 'PARENT_NOT_FOUND', requestId },
           404,
           requestId,
           successRateLimitHeaders,
@@ -265,9 +306,9 @@ export async function POST(request: NextRequest) {
         { latitude, longitude },
         { latitude: parentLat, longitude: parentLon },
       );
-      if (distance > MAX_PARENT_DISTANCE_M) {
+      if (!(distance <= MAX_RELAY_DISTANCE_M)) {
         return postJson(
-          { error: 'Parent signal is too far away', requestId },
+          { error: 'Parent signal is too far away', code: 'PARENT_TOO_FAR', requestId },
           400,
           requestId,
           successRateLimitHeaders,
@@ -319,7 +360,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof ExpiredParentError) {
       return postJson(
-        { error: 'Parent signal not found or expired', requestId },
+        { error: 'Parent signal not found or expired', code: 'PARENT_NOT_FOUND', requestId },
         404,
         requestId,
         successRateLimitHeaders,
@@ -330,6 +371,7 @@ export async function POST(request: NextRequest) {
         {
           error: 'IDEMPOTENCY_KEY_REUSED',
           message: 'This retry key was already used for a different signal',
+          code: 'IDEMPOTENCY_KEY_REUSED',
           requestId,
         },
         409,
@@ -342,6 +384,7 @@ export async function POST(request: NextRequest) {
         {
           error: 'IDEMPOTENCY_RESULT_GONE',
           message: 'The previous signal is no longer available. Start a new post.',
+          code: 'IDEMPOTENCY_RESULT_GONE',
           requestId,
         },
         410,
@@ -357,7 +400,7 @@ export async function POST(request: NextRequest) {
       errorName: error instanceof Error ? error.name : 'unknown',
     });
     return postJson(
-      { error: 'Internal server error', requestId },
+      { error: 'Internal server error', code: 'INTERNAL_ERROR', requestId },
       500,
       requestId,
       successRateLimitHeaders,

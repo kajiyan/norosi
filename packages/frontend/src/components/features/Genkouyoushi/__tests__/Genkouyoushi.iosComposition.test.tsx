@@ -1130,8 +1130,9 @@ describe('iOS: prefilled 値と idle focus（未シード DOM の正規化シー
     const { container } = render(<Host initial="あいう" onChange={onChange} onDraft={onDraft} />);
     const el = getTextarea(container);
 
-    // textarea は defaultValue を持たず、W1/W2 は domManual 不一致時に書かないため未シード
-    expect(el.value).toBe('');
+    // textarea は defaultValue を持たないが、W1 が mount 時に state からシードする
+    // （DOM 差分同期は「編集前 DOM === rendered(manual)」が前提）
+    expect(el.value).toBe('あいう');
 
     focusTextarea(el);
 
@@ -1161,130 +1162,119 @@ describe('iOS: prefilled 値と idle focus（未シード DOM の正規化シー
   });
 });
 
-describe('iOS idle 削除: auto-break 隣接は native 委譲せず手動セル削除（6巡目レビュー修正）', () => {
-  type DeleteApi = {
-    handleBeforeInput: (e: React.SyntheticEvent<HTMLTextAreaElement, InputEvent>) => void;
-    textareaRef: React.RefObject<HTMLTextAreaElement | null>;
-    coordinator: { phaseRef: React.RefObject<string> };
-  };
-
-  function IdleDeleteHarness({
-    api,
-    onChange,
-    initial,
-  }: {
-    api: React.MutableRefObject<DeleteApi | null>;
-    onChange: (t: string) => void;
-    initial: string;
-  }) {
-    const [manual, setManual] = useState(initial);
-    const textareaRef = useRef<HTMLTextAreaElement>(null);
-    const refs = useGenkouyoushiInputRefs();
-    const { isFocusedRef, setCaretIndex } = useCaretHandling({
-      displayedText: manual,
-      textareaRef,
-    });
-    const setManualText = (t: string) => {
-      setManual(t);
-      onChange(t);
-    };
-    const coordinator = useIOSCompositionCoordinator({
-      refs,
-      textareaRef,
-      manualText: manual,
-      setManualText,
-      setDisplayedText: () => {},
-      setCaretIndex,
-      isFocusedRef,
-    });
-    const { handleBeforeInput } = useInputHandling({
-      manualText: manual,
-      setManualText,
-      setDisplayedText: () => {},
-      updateCaret: () => {},
-      textareaRef,
-      wrap: wrapAndMap(manual, 9, 6),
-      refs,
-      coordinator,
-    });
-    api.current = {
-      handleBeforeInput,
-      textareaRef,
-      coordinator: coordinator as unknown as DeleteApi['coordinator'],
-    };
-    return <textarea ref={textareaRef} defaultValue={initial} />;
-  }
-
-  const setup = (initial: string) => {
-    const onChange = jest.fn();
-    const api = { current: null } as React.MutableRefObject<DeleteApi | null>;
-    render(<IdleDeleteHarness api={api} onChange={onChange} initial={initial} />);
-    return { onChange, api };
-  };
-
-  const fireDelete = (api: DeleteApi, inputType: string) => {
-    const preventDefault = jest.fn();
+describe('iOS idle 削除: auto-break 隣接の native 削除を静穏 reconcile が隣接セル削除に補正する', () => {
+  /**
+   * React の onBeforeInput は削除で発火しない（textInput 合成）ため、実機の行頭 Backspace は
+   * keydown（素通し）→ native が auto-break '\n' だけを削除 → input deleteContentBackward
+   * → settling → 静穏 reconcile、という経路になる。diff 上は manual 不変（= 何も起きない）
+   * なので、reconcile が記録済みの inputType を見て隣接セルの削除として補正する。
+   */
+  const nativeDelete = (el: HTMLTextAreaElement, value: string, sel: number, inputType: string) => {
+    // 編集前の caret（Backspace は消える文字の直後、Delete は直前）に置いてから keydown
+    // （keydown が編集前 selection を記録し、reconcile の補正判定に使う）
+    const forward = inputType.endsWith('Forward');
+    act(() => simulateNative(el, el.value, forward ? sel : sel + 1));
     act(() => {
-      api.handleBeforeInput({
-        currentTarget: api.textareaRef.current!,
-        nativeEvent: { inputType, data: null, isComposing: false } as unknown as InputEvent,
-        preventDefault,
-        timeStamp: 0,
-      } as unknown as React.SyntheticEvent<HTMLTextAreaElement, InputEvent>);
+      fireEvent.keyDown(el, { key: forward ? 'Delete' : 'Backspace' });
     });
-    return preventDefault;
+    act(() => simulateNative(el, value, sel));
+    fireInput(el, { inputType });
   };
 
-  it("行頭（auto-break 直後）の Backspace が前行末尾のセルを削除する（'123456789A' sel=10 → '12345678A'）", () => {
-    const { onChange, api } = setup('123456789A');
-    const el = api.current!.textareaRef.current!;
-    act(() => simulateNative(el, '123456789\nA', 10)); // rendered、caret は 'A' の前
+  it("行頭（auto-break 直後）の Backspace → 前行末尾のセルが消える（'123456789A' → '12345678A'）", () => {
+    const onChange = jest.fn();
+    const { container } = render(<Host initial="123456789A" onChange={onChange} />);
+    const el = getTextarea(container);
+    expect(el.value).toBe('123456789\nA'); // W1 がシード
+    focusTextarea(el);
+    resetSpies();
 
-    const preventDefault = fireDelete(api.current!, 'deleteContentBackward');
+    nativeDelete(el, '123456789A', 9, 'deleteContentBackward'); // native は '\n' だけ消す
 
-    expect(preventDefault).toHaveBeenCalled(); // native に任せない
+    expect(valueSpy).not.toHaveBeenCalled(); // 静穏前は DOM 不可侵
+    expect(onChange).not.toHaveBeenCalled();
+    settle();
+
     expect(onChange).toHaveBeenCalledWith('12345678A');
     expect(el.value).toBe('12345678A'); // リフロー（1 行に収まる）
     expect(el.selectionStart).toBe(8);
-    expect(api.current!.coordinator.phaseRef.current).toBe('idle'); // settling に入らない
   });
 
-  it("行末（auto-break 直前）の Delete が次行先頭のセルを削除する（'123456789A' sel=9 → '123456789'）", () => {
-    const { onChange, api } = setup('123456789A');
-    const el = api.current!.textareaRef.current!;
-    act(() => simulateNative(el, '123456789\nA', 9));
+  it("行末（auto-break 直前）の Delete → 次行先頭のセルが消える（'123456789A' → '123456789'）", () => {
+    const onChange = jest.fn();
+    const { container } = render(<Host initial="123456789A" onChange={onChange} />);
+    const el = getTextarea(container);
+    focusTextarea(el);
 
-    const preventDefault = fireDelete(api.current!, 'deleteContentForward');
+    nativeDelete(el, '123456789A', 9, 'deleteContentForward');
+    settle();
 
-    expect(preventDefault).toHaveBeenCalled();
     expect(onChange).toHaveBeenCalledWith('123456789');
     expect(el.value).toBe('123456789');
     expect(el.selectionStart).toBe(9);
-    expect(api.current!.coordinator.phaseRef.current).toBe('idle');
   });
 
-  it('auto-break 非隣接の Backspace は従来どおり native 委譲（settling へ・DOM 不介入）', () => {
-    const { onChange, api } = setup('123456789A');
-    const el = api.current!.textareaRef.current!;
-    act(() => simulateNative(el, '123456789\nA', 5)); // 行中
+  it('auto-break 非隣接の Backspace は native の結果をそのまま同期する（補正なし）', () => {
+    const onChange = jest.fn();
+    const { container } = render(<Host initial="123456789A" onChange={onChange} />);
+    const el = getTextarea(container);
+    focusTextarea(el);
 
-    const preventDefault = fireDelete(api.current!, 'deleteContentBackward');
+    nativeDelete(el, '12346789\nA', 4, 'deleteContentBackward'); // '5' を削除
+    settle();
 
-    expect(preventDefault).not.toHaveBeenCalled(); // native が削除する
-    expect(onChange).not.toHaveBeenCalled();
-    expect(el.value).toBe('123456789\nA'); // コンポーネントは書かない
-    expect(api.current!.coordinator.phaseRef.current).toBe('settling'); // 静穏 reconcile 待ち
+    expect(onChange).toHaveBeenCalledWith('12346789A');
+    expect(el.value).toBe('12346789A'); // 9 セル → 1 行にリフロー
+    expect(el.selectionStart).toBe(4);
   });
 
-  it('manual 改行直後の Backspace は native 委譲のまま（diff が正しく写像する）', () => {
-    const { onChange, api } = setup('12\n34');
-    const el = api.current!.textareaRef.current!;
-    act(() => simulateNative(el, '12\n34', 3)); // manual '\n' の直後
+  it('manual 改行直後の Backspace は改行の削除として写像される（補正なし）', () => {
+    const onChange = jest.fn();
+    const { container } = render(<Host initial="12\n34" onChange={onChange} />);
+    const el = getTextarea(container);
+    focusTextarea(el);
 
-    const preventDefault = fireDelete(api.current!, 'deleteContentBackward');
+    nativeDelete(el, '1234', 2, 'deleteContentBackward');
+    settle();
 
-    expect(preventDefault).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledWith('1234');
+    expect(el.value).toBe('1234');
+  });
+
+  it('自動改行だけを選択して Backspace しても隣接セルは消えない（編集前 selection は keydown で記録）', () => {
+    const onChange = jest.fn();
+    const { container } = render(<Host initial="123456789A" onChange={onChange} />);
+    const el = getTextarea(container);
+    focusTextarea(el);
+
+    act(() => simulateNative(el, '123456789\nA', 9, 10)); // auto '\n' だけを選択
+    act(() => {
+      fireEvent.keyDown(el, { key: 'Backspace' });
+    });
+    act(() => simulateNative(el, '123456789A', 9)); // native は選択範囲（'\n' のみ）を削除
+    fireInput(el, { inputType: 'deleteContentBackward' });
+    settle();
+
     expect(onChange).not.toHaveBeenCalled();
-    expect(api.current!.coordinator.phaseRef.current).toBe('settling');
+    expect(el.value).toBe('123456789\nA'); // reconcile は canonical に戻すだけ
+  });
+
+  it('auto + manual の連続改行で auto 側だけを選択して削除しても manual 改行は残る', () => {
+    const onChange = jest.fn();
+    const { container } = render(<Host initial={'123456789\nA'} onChange={onChange} />);
+    const el = getTextarea(container);
+    expect(el.value).toBe('123456789\n\nA'); // unit 9 = auto, 10 = manual
+    focusTextarea(el);
+
+    act(() => simulateNative(el, '123456789\n\nA', 9, 10)); // auto 側だけを選択
+    act(() => {
+      fireEvent.keyDown(el, { key: 'Backspace' });
+    });
+    act(() => simulateNative(el, '123456789\nA', 9)); // native は選択範囲を削除
+    fireInput(el, { inputType: 'deleteContentBackward' });
+    settle();
+
+    expect(onChange).not.toHaveBeenCalled(); // diff なら manual 側を消したと誤認していた
+    expect(el.value).toBe('123456789\n\nA');
   });
 });

@@ -4,31 +4,15 @@ const createJestConfig = nextJest({
   dir: './',
 });
 
-// ESM packages that Jest must transform (not ignore)
-const esmPackages = [
-  'wagmi',
-  '@wagmi',
-  '@rainbow-me',
-  'viem',
-  '@tanstack',
-  '@noble',
-  '@coinbase',
-  '@walletconnect',
-  '@apollo',
-  'graphql',
-  'cuer',
-  'qr',
-  '@gemini-wallet',
-  'porto',
-  '@mapbox',
-].join('|');
+// ESM-only packages Jest must transform instead of ignore (next-intl and its runtime
+// dependencies). wagmi, RainbowKit and friends are replaced by moduleNameMapper mocks.
+const esmPackages = ['next-intl', 'use-intl', 'intl-messageformat', 'icu-minify', '@formatjs'];
 
 const customJestConfig = {
   setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
   testEnvironment: 'jest-environment-jsdom',
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
-    '^wagmi/chains$': '<rootDir>/src/__mocks__/wagmiChains.ts',
     '^wagmi$': '<rootDir>/src/__mocks__/wagmi.ts',
     '^@wagmi/core$': '<rootDir>/src/__mocks__/wagmiCore.ts',
     '^@rainbow-me/rainbowkit$': '<rootDir>/src/__mocks__/rainbowkit.ts',
@@ -37,6 +21,7 @@ const customJestConfig = {
     '^maplibre-gl/dist/maplibre-gl\\.css$': '<rootDir>/src/__mocks__/maplibreGlCss.js',
     '^@deck\\.gl/layers$': '<rootDir>/src/__mocks__/@deck.gl/layers.ts',
     '^@deck\\.gl/mapbox$': '<rootDir>/src/__mocks__/@deck.gl/mapbox.ts',
+    '^@deck\\.gl/extensions$': '<rootDir>/src/__mocks__/@deck.gl/extensions.ts',
   },
   testPathIgnorePatterns: ['/node_modules/', '/.next/', '/e2e/'],
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx'],
@@ -51,18 +36,26 @@ const customJestConfig = {
 
 const makeConfig = createJestConfig(customJestConfig);
 
-// next/jest generates transformIgnorePatterns for pnpm that only allow 'geist' through.
-// We post-process to also allow wagmi/viem and their ESM dependency tree.
-// In .pnpm dirs, scoped packages use '+' separator (@wagmi/core → @wagmi+core),
-// so the boundary after package name must be [@+], not just @.
+// next/jest only lets its own packages (geist, next/dist/client, …) through. Rebuild
+// both node_modules patterns with ours added — plain layout `node_modules/<name>/` and
+// the pnpm store `.pnpm/<name with / as +>@<version>` (scoped names continue with '+').
 export default async function jestConfig() {
   const config = await makeConfig();
-  const allPackages = `geist|${esmPackages}`;
-  config.transformIgnorePatterns = config.transformIgnorePatterns.map((p) => {
-    if (p.includes('.pnpm/(?!')) {
-      return `/node_modules/.pnpm/(?!(${allPackages})[@+])`;
-    }
-    return p.replace('(geist)', `(${allPackages})`);
-  });
+  const packages = [
+    'geist',
+    'next/dist/client',
+    'next/dist/shared/lib',
+    'next/src/client',
+    'next/src/shared/lib',
+    ...esmPackages,
+  ];
+  const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const plain = packages.map(escape).join('|');
+  const store = packages.map((name) => escape(name.replaceAll('/', '+'))).join('|');
+  config.transformIgnorePatterns = [
+    `/node_modules/(?!\\.pnpm)(?!(${plain})/)`,
+    `/node_modules/\\.pnpm/(?!(${store})[@+])`,
+    ...config.transformIgnorePatterns.filter((pattern) => !pattern.includes('node_modules')),
+  ];
   return config;
 }

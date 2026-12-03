@@ -98,34 +98,25 @@ const WaveSVGComponent: React.FC<WaveSVGProps> = ({
   const filterId = useMemo(() => `wave-filter-${tokenId}`, [tokenId]);
   const gradientId = useMemo(() => `wave-gradient-${tokenId}`, [tokenId]);
 
-  // Static mode for colorIndex 13 (fallback/disabled, and experiment #169 conditions A/B).
-  // The CSS class `.wave-svg--static` hides the wave groups; we ALSO skip path generation
-  // entirely so we don't pay the (non-trivial) cost just to render display:none paths.
-  const isStatic = colorIndex === 13;
+  // colorIndex 13 ("no weather recorded") gets its smoke like any other token, in its own
+  // grey — the V2 on-chain image (Fumi.sol) draws it that way. (V1 drew 13 as a still image
+  // without smoke, and this component used to hide the waves to match.)
 
-  // Generate wave paths (memoized - expensive calculation; skipped when static)
-  const mainPaths = useMemo(
-    () => (isStatic ? [] : generateMainWavePaths(tokenId, refCount)),
-    [tokenId, refCount, isStatic],
-  );
+  // Generate wave paths (memoized - expensive calculation)
+  const mainPaths = useMemo(() => generateMainWavePaths(tokenId, refCount), [tokenId, refCount]);
 
   // Parent waves always generated - matches Fumi.sol behavior
   // getWaveCountFromRefs(0) returns 3 (minimum waves)
   const parentPaths = useMemo(
-    () => (isStatic ? [] : generateParentWavePaths(tokenId, parentRefCount)),
-    [tokenId, parentRefCount, isStatic],
+    () => generateParentWavePaths(tokenId, parentRefCount),
+    [tokenId, parentRefCount],
   );
 
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
       viewBox={SVG_VIEWBOX}
-      className={cn(
-        'wave-svg',
-        isPaused && 'wave-svg--paused',
-        isStatic && 'wave-svg--static',
-        className,
-      )}
+      className={cn('wave-svg', isPaused && 'wave-svg--paused', className)}
       style={style}
       preserveAspectRatio="xMidYMid slice"
       aria-hidden="true"

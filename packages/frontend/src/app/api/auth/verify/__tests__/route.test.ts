@@ -31,6 +31,7 @@ import {
   mockEnv,
   readJson,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 const mockStoreCheck = jest.fn();
 const mockEmitSharedStoreFailure = jest.fn();
@@ -140,6 +141,7 @@ describe('POST /api/auth/verify', () => {
 
     expect(res.status).toBe(400);
     expect(body.error).toBe('VALIDATION_FAILED');
+    expect(body.code).toBe('INVALID_REQUEST');
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     // The malformed-JSON SyntaxError (which embeds the request body) must NOT be logged.
     expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(marker);
@@ -164,6 +166,7 @@ describe('POST /api/auth/verify', () => {
 
     expect(res.status).toBe(400);
     expect(body.error).toBe('VALIDATION_FAILED');
+    expect(body.code).toBe('INVALID_REQUEST');
   });
 
   it('V1: 200 happy path issues norosi_auth cookie (non-prod has no Secure flag)', async () => {
@@ -279,6 +282,7 @@ describe('POST /api/auth/verify', () => {
       expect(res.status).toBe(400);
       expect(body.error).toBe('VALIDATION_FAILED');
       expect(body.message).toBe('Valid wallet address required');
+      expect(body.code).toBe('INVALID_REQUEST');
     }
   });
 
@@ -290,6 +294,7 @@ describe('POST /api/auth/verify', () => {
       const body = await readJson(res);
       expect(res.status).toBe(400);
       expect(body.message).toBe('Valid signature required');
+      expect(body.code).toBe('INVALID_REQUEST');
     }
   });
 
@@ -301,6 +306,7 @@ describe('POST /api/auth/verify', () => {
       const body = await readJson(res);
       expect(res.status).toBe(400);
       expect(body.message).toBe('Valid message required');
+      expect(body.code).toBe('INVALID_REQUEST');
     }
   });
 
@@ -317,6 +323,7 @@ describe('POST /api/auth/verify', () => {
     expect(res.status).toBe(400);
     expect(body.error).toBe('VALIDATION_FAILED');
     expect(body.message).toBe('Invalid SIWE message format');
+    expect(body.code).toBe('INVALID_REQUEST');
   });
 
   it('V9: 401 when validateNonce returns invalid', async () => {
@@ -330,6 +337,28 @@ describe('POST /api/auth/verify', () => {
     expect(res.status).toBe(401);
     expect(body.error).toBe('NONCE_INVALID');
     expect(body.message).toBe('expired');
+    expect(body.code).toBe('NONCE_INVALID');
+  });
+
+  it('V9c: an expired nonce keeps error NONCE_INVALID but carries code NONCE_EXPIRED', async () => {
+    mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE);
+    mockValidateNonce.mockReturnValueOnce({
+      valid: false,
+      reason: 'expired',
+      error: 'Nonce expired',
+    });
+    restoreFns.push(mockEnv({ SIWE_ALLOWED_DOMAIN: 'localhost' }));
+
+    const res = await POST(buildVerifyRequest());
+    const body = await readJson(res);
+
+    expect(res.status).toBe(401);
+    expect(body).toMatchObject({
+      error: 'NONCE_INVALID',
+      message: 'Nonce expired',
+      code: 'NONCE_EXPIRED',
+    });
+    expect(mockAuthenticateWallet).not.toHaveBeenCalled();
   });
 
   it('V9b: validateNonce THROWING (config fault) -> outer 500, NOT a 400 SIWE error', async () => {
@@ -347,6 +376,7 @@ describe('POST /api/auth/verify', () => {
 
     expect(res.status).toBe(500);
     expect(body.error).toBe('AUTHENTICATION_ERROR');
+    expect(body.code).toBe('INTERNAL_ERROR');
     expect(body.message).not.toBe('Invalid SIWE message format');
     expect(res.headers.get('Cache-Control')).toBe('no-store');
   });
@@ -363,6 +393,7 @@ describe('POST /api/auth/verify', () => {
     expect(res.status).toBe(500);
     expect(body.error).toBe('CONFIGURATION_ERROR');
     expect(body.message).toBe('Authentication service is misconfigured');
+    expect(body.code).toBe('INTERNAL_ERROR');
   });
 
   it('V11: dev falls back to Host header when SIWE_ALLOWED_DOMAIN unset', async () => {
@@ -389,6 +420,7 @@ describe('POST /api/auth/verify', () => {
     expect(res.status).toBe(401);
     expect(body.error).toBe('AUTHENTICATION_FAILED');
     expect(body.message).toBe('bad sig');
+    expect(body.code).toBe('AUTHENTICATION_FAILED');
   });
 
   it('V13: 401 NONCE_INVALID when verifyNonce (consume) reports replay', async () => {
@@ -402,6 +434,23 @@ describe('POST /api/auth/verify', () => {
     expect(res.status).toBe(401);
     expect(body.error).toBe('NONCE_INVALID');
     expect(body.message).toBe('already used');
+    expect(body.code).toBe('NONCE_INVALID');
+  });
+
+  it('V13c: a nonce that expires between check and consume carries code NONCE_EXPIRED', async () => {
+    mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE);
+    mockVerifyNonce.mockResolvedValueOnce({
+      valid: false,
+      reason: 'expired',
+      error: 'Nonce expired',
+    });
+    restoreFns.push(mockEnv({ SIWE_ALLOWED_DOMAIN: 'localhost' }));
+
+    const res = await POST(buildVerifyRequest());
+    const body = await readJson(res);
+
+    expect(res.status).toBe(401);
+    expect(body).toMatchObject({ error: 'NONCE_INVALID', code: 'NONCE_EXPIRED' });
   });
 
   it('V13b: nonce store outage (store_unavailable) -> 503 + Retry-After + no-store, NOT a 401', async () => {
@@ -420,6 +469,7 @@ describe('POST /api/auth/verify', () => {
 
     expect(res.status).toBe(503);
     expect(body.error).toBe('SERVICE_UNAVAILABLE');
+    expect(body.code).toBe('SERVICE_UNAVAILABLE');
     expect(body.error).not.toBe('NONCE_INVALID');
     expect(res.headers.get('Retry-After')).toBeTruthy();
     expect(res.headers.get('Cache-Control')).toBe('no-store');
@@ -488,6 +538,7 @@ describe('POST /api/auth/verify', () => {
 
     expect(res.status).toBe(500);
     expect(body.error).toBe('AUTHENTICATION_ERROR');
+    expect(body.code).toBe('INTERNAL_ERROR');
   });
 
   it('V17: 500 AUTHENTICATION_ERROR when authenticateWallet throws', async () => {
@@ -500,18 +551,29 @@ describe('POST /api/auth/verify', () => {
 
     expect(res.status).toBe(500);
     expect(body.error).toBe('AUTHENTICATION_ERROR');
+    expect(body.code).toBe('INTERNAL_ERROR');
     expect(typeof body.requestId).toBe('string');
   });
 
-  it('V18: bucket keys are auth:ip:127.0.0.1 + auth:wallet:0xabc', async () => {
+  it('V18: bucket keys are the hashed auth:ip:<ip> + auth:wallet:<address> buckets', async () => {
     mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
     restoreFns.push(mockEnv({ SIWE_ALLOWED_DOMAIN: 'localhost' }));
 
     await POST(buildVerifyRequest());
 
     expect(mockStoreCheck).toHaveBeenCalledTimes(2);
-    expect(mockStoreCheck).toHaveBeenNthCalledWith(1, 'auth:ip:127.0.0.1', 20, 60000);
-    expect(mockStoreCheck).toHaveBeenNthCalledWith(2, 'auth:wallet:0xabc', 5, 60000);
+    expect(mockStoreCheck).toHaveBeenNthCalledWith(
+      1,
+      rateLimitStoreKey('AUTH_VERIFY_IP', '127.0.0.1'),
+      20,
+      60000,
+    );
+    expect(mockStoreCheck).toHaveBeenNthCalledWith(
+      2,
+      rateLimitStoreKey('AUTH_VERIFY_WALLET', '0xabc'),
+      5,
+      60000,
+    );
   });
 });
 

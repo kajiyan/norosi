@@ -130,7 +130,7 @@ const H3_INDEX_RE = /^[a-fA-F0-9]{15}$/;
 // unsigned nonces(address) → mint fails, so the smoke validates them UNSIGNED.
 const DECIMAL_BIGINT_RE = /^-?\d+$/;
 const UNSIGNED_BIGINT_RE = /^\d+$/;
-const COLOR_INDEX_SOURCES = new Set(['api', 'cache', 'seasonal_default', 'experiment_static']);
+const COLOR_INDEX_SOURCES = new Set(['api', 'cache', 'seasonal_default']);
 const ELEVATION_SOURCES = new Set(['gsi', 'open-meteo', 'cache', 'default']);
 const isNonEmptyString = (s) => typeof s === 'string' && s.length > 0;
 
@@ -184,7 +184,7 @@ export function isCompleteSignatureResponse(body, nowSeconds = Math.floor(Date.n
   return true;
 }
 
-/** PNG IHDR width/height (ported from smoke-og.mjs), or null if not a PNG / too short.
+/** PNG IHDR width/height, or null if not a PNG / too short.
  * The length guard is load-bearing: a truncated 200 body (PNG magic but no full IHDR)
  * must yield null → pngOk=false → classifyOg 'hard', NOT throw a RangeError that the OG
  * catch would swallow as SOFT_SKIP (hiding a genuine bad-PNG regression). */

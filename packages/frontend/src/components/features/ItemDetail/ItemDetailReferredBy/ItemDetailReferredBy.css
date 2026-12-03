@@ -31,37 +31,6 @@
 }
 
 /* ============================================
-   Loading State
-   ============================================ */
-.item-detail-referred-by__loading {
-  display: flex;
-  flex-direction: column;
-  gap: var(--referred-by-row-gap);
-}
-
-.item-detail-referred-by__loading-skeleton {
-  height: 320px;
-  background: linear-gradient(
-    90deg,
-    #e7e5e4 0%,
-    #f5f5f4 50%,
-    #e7e5e4 100%
-  );
-  background-size: 200% 100%;
-  animation: skeleton-shimmer 1.5s ease-in-out infinite;
-  border-radius: 8px;
-}
-
-@keyframes skeleton-shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-  100% {
-    background-position: -200% 0;
-  }
-}
-
-/* ============================================
    Row Styles
    ============================================ */
 .referred-by-row {
@@ -252,25 +221,6 @@
 }
 
 /* Ensure IconButtons have proper styling (md size = 48px) */
-.referred-by-card__actions .icon-button {
-  width: 48px;
-  height: 48px;
-}
-
-/* ============================================
-   Legacy Metrics (outside Genkouyoushi - deprecated)
-   Kept for backwards compatibility
-   ============================================ */
-.referred-by-card__metrics {
-  display: none; /* Hidden - metrics now inside Genkouyoushi */
-}
-
-.referred-by-card__ref-count,
-.referred-by-card__separator,
-.referred-by-card__distance {
-  display: none;
-}
-
 /* ============================================
    Mobile Adjustments
    ============================================ */
@@ -281,9 +231,4 @@
 
   /* Token ID and Date stay at 16px to match Fumi.sol on-chain SVG (.tm class) */
   /* NorosiLogo and WeatherIcon stay at 20px to match Fumi.sol on-chain SVG (.tl class) */
-
-  .referred-by-card__actions .icon-button {
-    width: 40px;
-    height: 40px;
-  }
 }

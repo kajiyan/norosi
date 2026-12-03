@@ -249,9 +249,17 @@ export function useNFTMapViewport(
   );
 
   useEffect(() => {
-    debouncedFetchRef.current = debounce(fetchTokensForCurrentViewport, debounceMs);
+    // A fetch that comes due while the camera still moves is skipped: the move that stopped
+    // the one whose moveend scheduled it (a second locate press, a drag, a mint dialog's
+    // centring) would have it read a passing viewport — bowed out mid-flight — and its late
+    // answer could overwrite the destination's (fetchTokensForViewport keeps no request id).
+    // Every move ends with a moveend of its own, which schedules the fetch for where it stops.
+    debouncedFetchRef.current = debounce(() => {
+      if (mapRef.current?.getMap()?.isMoving()) return;
+      fetchTokensForCurrentViewport();
+    }, debounceMs);
     return () => debouncedFetchRef.current?.cancel();
-  }, [fetchTokensForCurrentViewport, debounceMs]);
+  }, [fetchTokensForCurrentViewport, debounceMs, mapRef]);
 
   const debouncedFetch = useCallback(() => {
     debouncedFetchRef.current?.();

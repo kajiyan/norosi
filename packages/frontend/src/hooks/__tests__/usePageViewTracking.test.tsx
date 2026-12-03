@@ -78,4 +78,18 @@ describe('usePageViewTracking — one page_view per mount and per route change',
       page_title: document.title,
     });
   });
+
+  // The map rewrites its `/@lat,lng,zoomz` segment on every pan (useMapNavigation).
+  it('does not fire again when only the map coords segment changes', () => {
+    const { rerender } = renderHook(() => usePageViewTracking());
+    mockPathname = '/@35.6812,139.7671,15z';
+    rerender();
+    mockPathname = '/@35.7,139.8,14.37z';
+    rerender();
+    expect(pageViewCalls()).toHaveLength(1);
+
+    mockPathname = '/ar/@35.7,139.8,14.37z';
+    rerender();
+    expect(pageViewCalls()).toHaveLength(2);
+  });
 });

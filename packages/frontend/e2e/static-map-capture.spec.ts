@@ -3,13 +3,15 @@ import { test, expect, type Locator } from '@playwright/test';
 /**
  * Verifies the static map renders REAL (non-transparent) pixels on the ItemDetail and
  * Collection pages — the regression the raster-capture migration fixes on iOS Safari.
- * Runs against a dev server pointed at the public Polygon subgraph (real token data).
+ * Runs against a dev server pointed at the Polygon subgraph (real token data).
  *
  * Requires (set when invoking): NEXT_PUBLIC_NETWORK=polygon,
- * NEXT_PUBLIC_POLYGON_SUBGRAPH_URL=<public studio endpoint>, NEXT_PUBLIC_CONTRACT_ADDRESS.
+ * NEXT_PUBLIC_POLYGON_SUBGRAPH_URL=<The Graph gateway URL with your own API key — see
+ * .env.example; the version-pinned Studio endpoint no longer answers>,
+ * NEXT_PUBLIC_CONTRACT_ADDRESS.
  */
 
-const ITEM_URL = '/item/polygon/0xCD33d337b5f25f417689E2aB249125DaB8AD90C8/351899220136904816';
+const ITEM_URL = '/item/polygon/0x9041a95B7257597eF046E9e9a9fE81CB00F07452/351899220136904816';
 
 /** Count roughly-opaque sampled pixels of a rendered map <img> (data-URL PNG, untainted). */
 async function opaquePixelCount(img: Locator): Promise<number> {

@@ -54,14 +54,12 @@
   white-space: nowrap;
 }
 
-.token-message-bar__track--animated {
-  animation: tokenMessageBarMarquee var(--msg-ad) linear infinite;
-  animation-play-state: paused;
-  will-change: transform;
-}
-
+/* Animated only while on screen. Off screen there is no animation and no layer at all —
+   not just paused: WebKit keeps an animated element's backing store even off screen, and
+   the collection grid keeps every card it has scrolled past mounted. */
 .token-message-bar__track--animated.token-message-bar__track--visible {
-  animation-play-state: running;
+  animation: tokenMessageBarMarquee var(--msg-ad) linear infinite;
+  will-change: transform;
 }
 
 .token-message-bar__unit {
@@ -83,7 +81,8 @@
    Accessibility: Reduced Motion
    ============================================ */
 @media (prefers-reduced-motion: reduce) {
-  .token-message-bar__track--animated {
+  .token-message-bar__track--animated.token-message-bar__track--visible {
     animation: none;
+    will-change: auto;
   }
 }

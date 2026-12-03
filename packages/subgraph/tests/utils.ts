@@ -19,7 +19,7 @@ import {
 
 // Must match event.address in every event the handlers receive: the
 // self-contract filter in handleUpdateNode compares against it.
-export const CONTRACT_ADDRESS = Address.fromString('0xE6039D476D85098A61Fc7aB60aB78439852C5B83');
+export const CONTRACT_ADDRESS = Address.fromString('0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0');
 export const EXTERNAL_CONTRACT = Address.fromString('0xB8b9F718Ba34B8352b04B754f72291745bf22098');
 export const USER_A = Address.fromString('0x0000000000000000000000000000000000000aaa');
 export const USER_B = Address.fromString('0x0000000000000000000000000000000000000bbb');
@@ -44,17 +44,6 @@ export function tokenEntityId(tokenId: BigInt): string {
 export function referenceEntityId(fromTokenId: BigInt, toTokenId: BigInt): string {
   return changetype<Bytes>(
     Bytes.fromUTF8(fromTokenId.toString() + '-' + toTokenId.toString()),
-  ).toHexString();
-}
-
-/** DistanceRecord id (UTF8 "{tree}-{generation}-{fromTokenId}") as hex string. */
-export function distanceRecordEntityId(
-  tree: BigInt,
-  generation: BigInt,
-  fromTokenId: BigInt,
-): string {
-  return changetype<Bytes>(
-    Bytes.fromUTF8(tree.toString() + '-' + generation.toString() + '-' + fromTokenId.toString()),
   ).toHexString();
 }
 

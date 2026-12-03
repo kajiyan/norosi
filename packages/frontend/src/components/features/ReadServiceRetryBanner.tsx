@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useLocale, useTranslations } from 'next-intl';
 import { useAccount } from 'wagmi';
+import { CopyableIncidentId } from '@/components/ui/CopyableIncidentId';
 import { useAppDispatch, useAppSelector } from '@/lib/hooks';
 import {
   fetchWeather,
@@ -18,21 +20,24 @@ import { selectGpsPosition } from '@/lib/slices/sensorSlice';
 import type { RetryableHttpClientFailure } from '@/lib/api/retryIssue';
 
 interface RetryRowProps {
-  label: 'Weather' | 'Signals';
+  /** Also the id prefix (`weather-retry-help`, `signals-retry-at`) and the message key. */
+  service: 'weather' | 'signals';
   failure: RetryableHttpClientFailure | null;
   loading: boolean;
   unavailableReason: string | null;
   onRetry: () => void;
 }
 
-function formatDisplayTime(displayAtMs: number): { dateTime: string; label: string } {
+/** The retry time in the active locale, or null when there is no valid time to show. */
+function formatDisplayTime(
+  displayAtMs: number,
+  locale: string,
+): { dateTime: string; label: string } | null {
   const date = new Date(displayAtMs);
-  if (!Number.isFinite(displayAtMs) || Number.isNaN(date.getTime())) {
-    return { dateTime: '', label: 'time unavailable' };
-  }
+  if (!Number.isFinite(displayAtMs) || Number.isNaN(date.getTime())) return null;
   return {
     dateTime: date.toISOString(),
-    label: date.toLocaleTimeString([], {
+    label: date.toLocaleTimeString(locale, {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
@@ -40,7 +45,9 @@ function formatDisplayTime(displayAtMs: number): { dateTime: string; label: stri
   };
 }
 
-function RetryRow({ label, failure, loading, unavailableReason, onRetry }: RetryRowProps) {
+function RetryRow({ service, failure, loading, unavailableReason, onRetry }: RetryRowProps) {
+  const t = useTranslations('Map.retryBanner');
+  const locale = useLocale();
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -96,7 +103,7 @@ function RetryRow({ label, failure, loading, unavailableReason, onRetry }: Retry
       <span
         className="sr-only"
         role="status"
-        aria-label={`${label} recovery status`}
+        aria-label={t(`${service}.aria.status`)}
         aria-live="polite"
         aria-atomic="true"
       />
@@ -107,56 +114,53 @@ function RetryRow({ label, failure, loading, unavailableReason, onRetry }: Retry
   const waiting = remainingSeconds > 0;
   const disabled = waiting || loading || unavailableReason !== null;
   const ready = !disabled;
-  const displayTime = formatDisplayTime(failure.retry.displayAtMs);
-  const incidentLabel = failure.incident.source === 'client' ? 'Client' : 'Server';
-  const helpId = `${label.toLowerCase()}-retry-help`;
+  const displayTime = formatDisplayTime(failure.retry.displayAtMs, locale);
+  const helpId = `${service}-retry-help`;
 
   return (
     <>
       <span
         className="sr-only"
         role="status"
-        aria-label={`${label} recovery status`}
+        aria-label={t(`${service}.aria.status`)}
         aria-live="polite"
         aria-atomic="true"
       >
         {waiting
-          ? `${label} service is temporarily unavailable. Manual retry is required.`
+          ? t(`${service}.aria.waiting`)
           : loading
-            ? `${label} manual retry is in progress.`
+            ? t(`${service}.aria.loading`)
             : unavailableReason
-              ? `${label} retry requires additional action. ${unavailableReason}`
-              : `${label} service is temporarily unavailable and is ready for manual retry.`}{' '}
-        Incident ID: {failure.incident.id}.
+              ? t(`${service}.aria.blocked`, { reason: unavailableReason })
+              : t(`${service}.aria.ready`)}{' '}
+        {t('aria.incident', { id: failure.incident.id })}
       </span>
       <div className="flex flex-col gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-        <div role="group" aria-label={`${label} service`} className="min-w-0">
-          <p className="font-semibold">{label}</p>
-          <p>{failure.message}</p>
+        <div role="group" aria-label={t(`${service}.aria.group`)} className="min-w-0">
+          <p className="font-semibold">{t(`${service}.title`)}</p>
+          {/* failure.message is the slice's fixed English copy for this service (kept in
+              state for logs); render its translation instead. */}
+          <p>{t(`${service}.body`)}</p>
           <p>
             {waiting
-              ? `Retry in ${remainingSeconds}s.`
+              ? t('countdown', { seconds: remainingSeconds })
               : loading
-                ? 'Retry in progress.'
+                ? t('inProgress')
                 : unavailableReason
-                  ? 'Additional action is required before retrying.'
-                  : 'Ready to retry manually.'}{' '}
-            {displayTime.dateTime ? (
-              <>
-                Available at{' '}
-                <time
-                  dateTime={displayTime.dateTime}
-                  data-testid={`${label.toLowerCase()}-retry-at`}
-                >
-                  {displayTime.label}
-                </time>
-                .
-              </>
-            ) : null}
+                  ? t('actionRequired')
+                  : t('ready')}
+            {displayTime
+              ? t.rich('availableAt', {
+                  label: displayTime.label,
+                  time: (chunks) => (
+                    <time dateTime={displayTime.dateTime} data-testid={`${service}-retry-at`}>
+                      {chunks}
+                    </time>
+                  ),
+                })
+              : null}
           </p>
-          <p className="break-all text-xs">
-            {incidentLabel} incident ID: {failure.incident.id}
-          </p>
+          <CopyableIncidentId incident={failure.incident} />
           {unavailableReason ? (
             <p id={helpId} className="font-medium">
               {unavailableReason}
@@ -168,10 +172,10 @@ function RetryRow({ label, failure, loading, unavailableReason, onRetry }: Retry
           onClick={onRetry}
           disabled={!ready}
           aria-describedby={unavailableReason ? helpId : undefined}
-          aria-label={`Retry ${label.toLowerCase()}`}
+          aria-label={t(`${service}.retry`)}
           className="shrink-0 rounded-md border border-amber-700 bg-white px-3 py-2 font-semibold text-amber-950 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {loading ? 'Retrying…' : `Retry ${label.toLowerCase()}`}
+          {loading ? t('retrying') : t(`${service}.retry`)}
         </button>
       </div>
     </>
@@ -186,6 +190,7 @@ function RetryRow({ label, failure, loading, unavailableReason, onRetry }: Retry
  * slice's thunk condition is the authoritative deadline/single-flight gate.
  */
 export function ReadServiceRetryBanner() {
+  const t = useTranslations('Map.retryBanner');
   const dispatch = useAppDispatch();
   const { isConnected } = useAccount();
   const weatherFailure = useAppSelector(selectWeatherFailure);
@@ -238,28 +243,26 @@ export function ReadServiceRetryBanner() {
   }, [dispatch, latestSignalRequest, signalLoading, visibleSignalFailure]);
 
   const weatherUnavailableReason = !isConnected
-    ? 'Connect your wallet to retry weather.'
+    ? t('weather.needWallet')
     : !gpsPosition
-      ? 'Wait for a valid location before retrying weather.'
+      ? t('weather.needLocation')
       : null;
-  const signalUnavailableReason = latestSignalRequest
-    ? null
-    : 'Move the map to select a viewport before retrying signals.';
+  const signalUnavailableReason = latestSignalRequest ? null : t('signals.needViewport');
 
   return (
     <section
-      aria-label="Service recovery"
+      aria-label={t('aria.region')}
       className="fixed left-[max(env(safe-area-inset-left,0px),0.75rem)] right-[max(env(safe-area-inset-right,0px),0.75rem)] top-[calc(env(safe-area-inset-top,0px)+4.5rem)] z-30 flex flex-col gap-2"
     >
       <RetryRow
-        label="Weather"
+        service="weather"
         failure={visibleWeatherFailure}
         loading={weatherLoading}
         unavailableReason={weatherUnavailableReason}
         onRetry={handleWeatherRetry}
       />
       <RetryRow
-        label="Signals"
+        service="signals"
         failure={visibleSignalFailure}
         loading={signalLoading}
         unavailableReason={signalUnavailableReason}

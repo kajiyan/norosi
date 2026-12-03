@@ -1,4 +1,8 @@
-import { isValidEncodedTokenId, MAX_TOKEN_ID_DIGITS } from '../encodedTokenId';
+import {
+  decodeTokenIdCoordinates,
+  isValidEncodedTokenId,
+  MAX_TOKEN_ID_DIGITS,
+} from '../encodedTokenId';
 
 // tokenId = quadrant·10^20 + |lat|·10^10 + |lon|  (lat/lon in millionths of a degree).
 // BigInt(...) rather than `n` literals — the frontend tsconfig targets ES2017.
@@ -80,5 +84,24 @@ describe('isValidEncodedTokenId', () => {
     expect(isValidEncodedTokenId('')).toBe(false);
     expect(isValidEncodedTokenId('-1')).toBe(false);
     expect(isValidEncodedTokenId('1.5')).toBe(false);
+  });
+});
+
+describe('decodeTokenIdCoordinates', () => {
+  const id = (quadrant: number, absLat: number, absLon: number) =>
+    (BigInt(quadrant) * QUADRANT + BigInt(absLat) * LAT + BigInt(absLon)).toString();
+
+  it.each([
+    ['NE (Tokyo)', id(0, 35_678_900, 139_765_400), 35.6789, 139.7654],
+    ['SE (Sydney)', id(1, 33_868_800, 151_209_300), -33.8688, 151.2093],
+    ['NW (New York)', id(2, 40_712_800, 74_006_000), 40.7128, -74.006],
+    ['SW (Buenos Aires)', id(3, 34_603_700, 58_381_600), -34.6037, -58.3816],
+  ])('decodes %s with the quadrant signs', (_label, tokenId, latitude, longitude) => {
+    expect(decodeTokenIdCoordinates(tokenId)).toEqual({ latitude, longitude });
+  });
+
+  it('returns null for an id encodeTokenId cannot produce', () => {
+    expect(decodeTokenIdCoordinates(id(4, 0, 0))).toBeNull();
+    expect(decodeTokenIdCoordinates('abc')).toBeNull();
   });
 });

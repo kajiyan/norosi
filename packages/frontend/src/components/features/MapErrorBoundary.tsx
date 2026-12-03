@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { useTranslations } from 'next-intl';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { tracker } from '@/lib/analytics';
 
@@ -15,14 +16,7 @@ export default function MapErrorBoundary({
   component = 'map',
   resetKeys,
 }: MapErrorBoundaryProps) {
-  const componentLabels = {
-    map: 'Map',
-    marker: 'NFT Marker',
-    cluster: 'Cluster',
-    connection: 'Connection Line',
-  };
-
-  const componentLabel = componentLabels[component];
+  const t = useTranslations('Map.errorBoundary');
 
   return (
     <ErrorBoundary
@@ -65,18 +59,8 @@ export default function MapErrorBoundary({
               />
             </svg>
             <div>
-              <h3 className="text-sm font-medium text-red-800">
-                {componentLabel} encountered an error
-              </h3>
-              {component === 'map' ? (
-                <p className="text-xs text-red-600 mt-1">
-                  There was a problem displaying the map. Please reload the page.
-                </p>
-              ) : (
-                <p className="text-xs text-red-600 mt-1">
-                  Skipping this {componentLabel} and continuing.
-                </p>
-              )}
+              <h3 className="text-sm font-medium text-red-800">{t(`title.${component}`)}</h3>
+              <p className="text-xs text-red-600 mt-1">{t(`body.${component}`)}</p>
             </div>
           </div>
 
@@ -86,13 +70,13 @@ export default function MapErrorBoundary({
                 onClick={retry}
                 className="px-3 py-1 bg-red-600 text-white text-xs rounded hover:bg-red-700 transition-colors"
               >
-                Retry
+                {t('retry')}
               </button>
               <button
                 onClick={() => window.location.reload()}
                 className="px-3 py-1 bg-gray-600 text-white text-xs rounded hover:bg-gray-700 transition-colors"
               >
-                Reload Page
+                {t('reload')}
               </button>
             </div>
           )}

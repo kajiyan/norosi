@@ -3,8 +3,6 @@ import {
   SEARCH_TOKENS_BY_H3_LOW_ZOOM,
   SEARCH_TOKENS_BY_H3_MEDIUM_ZOOM,
   SEARCH_TOKENS_BY_H3_HIGH_ZOOM,
-  SEARCH_RECENT_MINTS_BY_H3,
-  GET_H3_CELL_DETAILS,
   GET_TOKEN_ACTIVITY,
   getH3QueryForZoom,
 } from '../queries';
@@ -167,66 +165,6 @@ describe('GraphQL Queries', () => {
     });
   });
 
-  describe('SEARCH_RECENT_MINTS_BY_H3', () => {
-    it('should be a valid GraphQL query', () => {
-      expect(SEARCH_RECENT_MINTS_BY_H3).toEqual(
-        expect.objectContaining({
-          kind: 'Document',
-          definitions: expect.any(Array),
-        }),
-      );
-    });
-
-    it('should have the correct query name', () => {
-      const def = getOperationDef(SEARCH_RECENT_MINTS_BY_H3);
-      expect(def.name?.value).toBe('SearchRecentMintsByH3');
-    });
-
-    it('should query mintEvents with H3 filtering', () => {
-      const queryString = SEARCH_RECENT_MINTS_BY_H3.loc?.source.body || '';
-      expect(queryString).toContain('mintEvents');
-      expect(queryString).toContain('h3r6_in: $h3r6');
-      expect(queryString).toContain('orderBy: timestamp');
-      expect(queryString).toContain('orderDirection: desc');
-    });
-
-    it('should include current H3 fields (r6, r8, r10, r12)', () => {
-      const queryString = SEARCH_RECENT_MINTS_BY_H3.loc?.source.body || '';
-      expect(queryString).toContain('h3r6');
-      expect(queryString).toContain('h3r8');
-      expect(queryString).toContain('h3r10');
-      expect(queryString).toContain('h3r12');
-    });
-  });
-
-  describe('GET_H3_CELL_DETAILS', () => {
-    it('should be a valid GraphQL query', () => {
-      expect(GET_H3_CELL_DETAILS).toEqual(
-        expect.objectContaining({
-          kind: 'Document',
-          definitions: expect.any(Array),
-        }),
-      );
-    });
-
-    it('should have the correct query name', () => {
-      const def = getOperationDef(GET_H3_CELL_DETAILS);
-      expect(def.name?.value).toBe('GetH3CellDetails');
-    });
-
-    it('should filter by exact h3r12 value', () => {
-      const queryString = GET_H3_CELL_DETAILS.loc?.source.body || '';
-      expect(queryString).toContain('h3r12: $h3r12');
-    });
-
-    it('should include reference fields', () => {
-      const queryString = GET_H3_CELL_DETAILS.loc?.source.body || '';
-      expect(queryString).toContain('referringTo');
-      expect(queryString).toContain('referredBy');
-      expect(queryString).toContain('isInitialReference');
-    });
-  });
-
   describe('GET_TOKEN_ACTIVITY', () => {
     it('should have the correct query name', () => {
       const def = getOperationDef(GET_TOKEN_ACTIVITY);
@@ -266,8 +204,6 @@ describe('GraphQL Queries', () => {
         SEARCH_TOKENS_BY_H3_LOW_ZOOM,
         SEARCH_TOKENS_BY_H3_MEDIUM_ZOOM,
         SEARCH_TOKENS_BY_H3_HIGH_ZOOM,
-        SEARCH_RECENT_MINTS_BY_H3,
-        GET_H3_CELL_DETAILS,
         GET_TOKEN_ACTIVITY,
       ];
 

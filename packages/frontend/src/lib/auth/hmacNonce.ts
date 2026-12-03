@@ -9,11 +9,13 @@ const NONCE_KEY_LABEL = 'norosi-nonce-signing-v1';
 
 /**
  * Closed reason for a nonce that does not verify/consume:
- *  - `invalid`          — malformed / bad signature / expired (client error → 401)
+ *  - `invalid`          — malformed / bad signature / future-dated (client error → 401)
+ *  - `expired`          — outside the TTL (client error → 401; the verify route's code tells
+ *                         the user to sign again in time)
  *  - `replayed`         — well-formed but already consumed (client error → 401)
  *  - `store_unavailable`— the shared consume store threw (infra fault → 503, fail-closed)
  */
-export type NonceFailureReason = 'invalid' | 'replayed' | 'store_unavailable';
+export type NonceFailureReason = 'invalid' | 'expired' | 'replayed' | 'store_unavailable';
 
 /**
  * Discriminated union: `valid:false` ALWAYS carries a `reason`, so a caller can never
@@ -119,7 +121,9 @@ export function verifyHmacNonce(nonce: string): NonceValidationResult {
   }
   const age = Date.now() - nonceTime;
   if (age < 0 || age > NONCE_TTL_MS) {
-    return { valid: false, reason: 'invalid', error: 'Nonce expired' };
+    // A future timestamp (server clock skew) is not an expiry, so it is 'invalid'. The
+    // message stays 'Nonce expired' for both: the English sign-in toast shows it.
+    return { valid: false, reason: age < 0 ? 'invalid' : 'expired', error: 'Nonce expired' };
   }
 
   return { valid: true };
@@ -142,7 +146,7 @@ export function verifyHmacNonce(nonce: string): NonceValidationResult {
  */
 export async function verifyAndConsumeHmacNonce(nonce: string): Promise<NonceValidationResult> {
   const result = verifyHmacNonce(nonce);
-  if (!result.valid) return result; // reason: 'invalid'
+  if (!result.valid) return result; // reason: 'invalid' | 'expired'
 
   let consumed: boolean;
   try {

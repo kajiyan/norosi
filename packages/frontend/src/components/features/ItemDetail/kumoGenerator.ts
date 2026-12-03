@@ -84,7 +84,7 @@ export interface KumoGroup {
  * @param seed - Integer seed value
  * @returns Function that returns random number between 0-1
  */
-function seededRandom(seed: number): () => number {
+export function seededRandom(seed: number): () => number {
   return function () {
     let t = (seed += 0x6d2b79f5);
     t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -325,23 +325,4 @@ export interface CloudLayerConfig {
   speed: number; // Animation duration in seconds
   yOffset: number; // Y offset for parallax effect
   opacity?: number;
-}
-
-/**
- * Generate multiple layers of clouds with different parameters
- *
- * @param layerConfigs - Array of layer configurations
- * @param viewWidth - Width of the viewBox
- * @param viewHeight - Height of the viewBox
- * @returns Array of layers, each containing cloud groups
- */
-export function generateCloudLayers(
-  layerConfigs: CloudLayerConfig[],
-  viewWidth: number,
-  viewHeight: number,
-): Array<CloudLayerConfig & { groups: KumoGroup[] }> {
-  return layerConfigs.map((layer) => ({
-    ...layer,
-    groups: generateKumoGroups(layer.seed, layer.count, viewWidth, viewHeight),
-  }));
 }

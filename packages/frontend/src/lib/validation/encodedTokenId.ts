@@ -10,8 +10,10 @@
  *   ids (which need the parsed value) before any RPC read.
  * - `lib/chain/activeNftReference.ts` — binds `/item/…` route params to the
  *   active deployment before exposing copy / wallet_watchAsset affordances.
+ * - `/api/signature` and `/api/signals` — decode a parent token's mint
+ *   coordinates for the relay distance cap (no RPC: they live in the id).
  *
- * Token ids are produced by `encodeTokenId` in `@norosi/types`:
+ * Token ids are produced by `encodeTokenId` in GeoRelationalNFT.sol:
  *   tokenId = quadrant·10^20 + |lat|·10^10 + |lon|
  * with quadrant ∈ {0,1,2,3}, |lat| ≤ 90_000_000, |lon| ≤ 180_000_000
  * (coordinates stored as millionths of a degree). The maximum valid id is
@@ -78,4 +80,23 @@ export function isValidEncodedTokenId(tokenId: string): boolean {
   if ((quadrant & LON_SIGN_BIT) !== ZERO && absLon === ZERO) return false;
 
   return true;
+}
+
+/**
+ * Mint coordinates (degrees) encoded in `tokenId`, or null when `encodeTokenId`
+ * could not have produced it. Pure arithmetic — the parent's position is part of
+ * its id, so a relay distance check needs no RPC or subgraph read.
+ */
+export function decodeTokenIdCoordinates(
+  tokenId: string,
+): { latitude: number; longitude: number } | null {
+  if (!isValidEncodedTokenId(tokenId)) return null;
+  const value = BigInt(tokenId);
+  const quadrant = value / QUADRANT_FACTOR;
+  const absLat = Number((value % QUADRANT_FACTOR) / LAT_FACTOR) / 1e6;
+  const absLon = Number(value % LAT_FACTOR) / 1e6;
+  return {
+    latitude: (quadrant & LAT_SIGN_BIT) !== ZERO ? -absLat : absLat,
+    longitude: (quadrant & LON_SIGN_BIT) !== ZERO ? -absLon : absLon,
+  };
 }

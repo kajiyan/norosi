@@ -56,9 +56,6 @@ jest.mock('@/lib/slices/nftMapSlice', () => ({
   selectSessionCutoffStatus: () => 'ready',
   insertMintedTokenForSession: (t: unknown) => ({ type: 'nft/insert', payload: t }),
 }));
-jest.mock('@/lib/slices/appSlice', () => ({
-  setMintAnimationActive: (b: unknown) => ({ type: 'app/anim', payload: b }),
-}));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
 jest.mock('@/utils', () => ({
   calculateH3Indices: () => ({ h3r6: '', h3r8: '', h3r10: '', h3r12: '' }),
@@ -78,8 +75,10 @@ jest.mock('@/hooks/useMapPreCapture', () => ({
 
 const executeMintMock = jest.fn();
 const authenticateMock = jest.fn();
+const cancelAuthenticationMock = jest.fn();
 /* eslint-disable no-var */
 var mockIsAuthenticated = true;
+var mockIsAuthenticating = false;
 /* eslint-enable no-var */
 jest.mock('@/hooks', () => ({
   useMintingLogic: () => ({
@@ -89,7 +88,9 @@ jest.mock('@/hooks', () => ({
   }),
   useSiweAuth: () => ({
     isAuthenticated: mockIsAuthenticated,
+    isAuthenticating: mockIsAuthenticating,
     authenticate: authenticateMock,
+    cancelAuthentication: cancelAuthenticationMock,
     retryIssue: mockAuthRetryIssue,
   }),
   useEffectiveWeatherColorIndex: () => 5,
@@ -155,6 +156,9 @@ jest.mock('@/components/features/RelayMintDialogContent', () => {
   const FormBody = (p: {
     text: string;
     canSubmit: boolean;
+    isSubmitting: boolean;
+    canCancel?: boolean;
+    onClose: () => void;
     onSubmit: () => void;
     onTextChange: (t: string) => void;
     onDraftStateChange?: (b: boolean) => void;
@@ -174,6 +178,12 @@ jest.mock('@/components/features/RelayMintDialogContent', () => {
           }}
         />
         <button data-testid="submit" disabled={!p.canSubmit} onClick={p.onSubmit} />
+        {/* Same gate as the real Cancel button: usable while submitting only with canCancel. */}
+        <button
+          data-testid="cancel"
+          disabled={p.isSubmitting && !p.canCancel}
+          onClick={p.onClose}
+        />
       </div>
     );
   };
@@ -182,6 +192,9 @@ jest.mock('@/components/features/RelayMintDialogContent', () => {
       isOpen: boolean;
       text: string;
       canSubmit: boolean;
+      isSubmitting: boolean;
+      canCancel?: boolean;
+      onClose: () => void;
       onSubmit: () => void;
       onTextChange: (t: string) => void;
       onDraftStateChange?: (b: boolean) => void;
@@ -197,6 +210,9 @@ jest.mock('@/components/features/RelayMintDialogContent', () => {
         <FormBody
           text={props.text}
           canSubmit={props.canSubmit}
+          isSubmitting={props.isSubmitting}
+          canCancel={props.canCancel}
+          onClose={props.onClose}
           onSubmit={props.onSubmit}
           onTextChange={props.onTextChange}
           onDraftStateChange={props.onDraftStateChange}
@@ -230,6 +246,7 @@ describe('ChainMintModal — AUTH_REQUIRED re-auth flow', () => {
       },
     };
     mockIsAuthenticated = true;
+    mockIsAuthenticating = false;
     mockAuthRetryIssue = undefined;
     mockDispatch = jest.fn();
     (useAccount as jest.Mock).mockReturnValue({
@@ -237,6 +254,58 @@ describe('ChainMintModal — AUTH_REQUIRED re-auth flow', () => {
       address: '0xabc',
       chainId: getChainId(),
     });
+  });
+
+  it('SIWE 署名待ち中の「やめる」は認証を取り消して無音で閉じる（エラーダイアログを出さない）', async () => {
+    // authenticate() never settles (the mobile deep link to MetaMask was dropped); like the
+    // Provider, the mock flags the pending prompt only once asked.
+    mockIsAuthenticated = false;
+    authenticateMock.mockImplementation(() => {
+      mockIsAuthenticating = true;
+      return new Promise<boolean>(() => {});
+    });
+    const onClose = jest.fn();
+
+    render(<ChainMintModal isOpen onClose={onClose} />);
+    act(() => {
+      typeMessage();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit'));
+    });
+    await waitFor(() => expect(authenticateMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('cancel')).toBeEnabled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('cancel'));
+    });
+
+    expect(cancelAuthenticationMock).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('error-dialog')).not.toBeInTheDocument();
+    expect(executeMintMock).not.toHaveBeenCalled();
+  });
+
+  it('署名待ちでない送信中は「やめる」が無効のまま（認証取消も close も起きない）', async () => {
+    mockIsAuthenticated = false;
+    authenticateMock.mockReturnValue(new Promise<boolean>(() => {}));
+    const onClose = jest.fn();
+
+    render(<ChainMintModal isOpen onClose={onClose} />);
+    act(() => {
+      typeMessage();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit'));
+    });
+    await waitFor(() => expect(authenticateMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByTestId('cancel')).toBeDisabled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('cancel'));
+    });
+    expect(cancelAuthenticationMock).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('shows a re-auth affordance on AUTH_REQUIRED and RESTORES the relay form after successful re-auth', async () => {
@@ -566,6 +635,9 @@ describe('ChainMintModal — AUTH_REQUIRED re-auth flow', () => {
       retryIssue: mockAuthRetryIssue,
       title: 'Authentication temporarily unavailable',
       actionLabel: 'Retry authentication',
+      // PR1B-2b regression: the gate's precise message stays primary when the
+      // failure carries no incident of its own.
+      errorMessage: 'Authentication is temporarily unavailable.',
     });
     expect(authenticateMock).toHaveBeenCalledTimes(1);
     expect(executeMintMock).not.toHaveBeenCalled();

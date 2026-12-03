@@ -25,8 +25,8 @@ library SafeExternalCall {
                 target, // Target address
                 add(data, 0x20), // Input data (skip length prefix)
                 mload(data), // Input data length
-                0, // Output location (we'll copy manually)
-                0 // Output length (we'll get it from returndatasize)
+                0, // Output location (copied manually below)
+                0 // Output length (read from returndatasize below)
             )
 
             // Get the size of the return data
@@ -72,8 +72,8 @@ library SafeExternalCall {
                 0, // Value (0 ETH)
                 add(data, 0x20), // Input data (skip length prefix)
                 mload(data), // Input data length
-                0, // Output location (we'll copy manually)
-                0 // Output length (we'll get it from returndatasize)
+                0, // Output location (copied manually below)
+                0 // Output length (read from returndatasize below)
             )
 
             // Get the size of the return data

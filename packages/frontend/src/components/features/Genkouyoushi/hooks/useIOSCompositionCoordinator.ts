@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   buildIosWrapMapsUtf16,
   applyCompositionDiff,
+  applyIdleEdit,
   clampManualToGrid,
-  isCollapsedDeletionAtAutoBreak,
   type IosBaselineSnapshot,
+  type SelectionRange,
   type IosWrapMapsUtf16,
 } from '@/lib/genkouyoushiIosText';
 import { calculateCaretCellIndex } from '@/lib/genkouyoushiText';
@@ -90,6 +91,16 @@ export const useIOSCompositionCoordinator = ({
   /** post-end token: 「同一 focusEpoch で終了標識を観測済み・未失効」の証 */
   const postEndTokenRef = useRef<{ focusEpoch: number } | null>(null);
   const pendingNormalizeRef = useRef(false);
+  /**
+   * idle から settling に入れた native 削除の文脈（inputType と編集前 selection）。
+   * reconcile の applyIdleEdit に渡し、「auto-break だけが消えた collapsed 削除」を隣接セルの
+   * 削除として補正する（行頭 Backspace が無反応になる対策。自動改行だけを選択した削除は
+   * 補正しない）。composition 開始と reconcile 完了でクリア。
+   */
+  const idleDeleteRef = useRef<{
+    inputType: string;
+    preEditSelection: SelectionRange | null;
+  } | null>(null);
 
   const committedRef = useRef<CommittedModel | null>(null);
   const viewRef = useRef<ViewModel | null>(null);
@@ -269,16 +280,23 @@ export const useIOSCompositionCoordinator = ({
       const domValue = el.value;
       const selStart = el.selectionStart ?? domValue.length;
       const snapshot = activeSnapshotRef.current ?? baseline;
-      const applied = applyCompositionDiff(snapshot, domValue);
+      // idle 削除の文脈を渡して「auto-break だけが消えた collapsed 削除」を隣接セル削除に補正する。
+      // 補正後は applied.domToManualUtf16 が manual より 1 セル分ずれるが、その写像を使う
+      // 未正規化 commit（allowDomWrite=false）経路は現状到達しない（reconcile(true, true) のみ）
+      const idleDelete = idleDeleteRef.current;
+      idleDeleteRef.current = null;
+      const applied = applyIdleEdit(
+        snapshot,
+        domValue,
+        selStart,
+        idleDelete?.inputType ?? '',
+        idleDelete?.preEditSelection ?? null,
+      );
       const manual = clampManualToGrid(applied.manualText, cols, rows);
       const maps = buildIosWrapMapsUtf16(manual, cols, rows);
       const needsDomWrite = domValue !== maps.renderedText;
 
-      const clampedSel = Math.min(Math.max(selStart, 0), applied.domToManualUtf16.length - 1);
-      const manualCaret = Math.min(
-        applied.domToManualUtf16[clampedSel] ?? manual.length,
-        manual.length,
-      );
+      const manualCaret = Math.min(applied.manualCaret, manual.length);
       const renderedCaret = maps.manualToRenderedUtf16[manualCaret] ?? maps.renderedText.length;
 
       const prevManual = committed.manualText;
@@ -322,11 +340,6 @@ export const useIOSCompositionCoordinator = ({
         }
       }
 
-      // composition 中に記録された削除 ref の汚染除去
-      refs.lastDeleteKeyRef.current = null;
-      refs.keydownSelStartRef.current = null;
-      refs.keydownSelEndRef.current = null;
-
       activeSnapshotRef.current = null;
       phaseRef.current = 'idle';
       debugLog('🍏 iOS reconcile done', {
@@ -344,7 +357,6 @@ export const useIOSCompositionCoordinator = ({
       ensureModels,
       isFocusedRef,
       notifyDraft,
-      refs,
       resolvePendingSubmit,
       setCaretIndex,
       setDisplayedText,
@@ -413,6 +425,7 @@ export const useIOSCompositionCoordinator = ({
     const { baseline } = ensureModels();
     sessionRef.current = { epoch: sessionRef.current.epoch + 1, endObserved: false };
     invalidateToken();
+    idleDeleteRef.current = null; // 変換が始まれば idle 削除の補正文脈は無効
     if (!activeSnapshotRef.current) {
       // input 起点の再開でも「事後 DOM」を基準にしない — 常設 baseline を diff 基準にする
       activeSnapshotRef.current = baseline;
@@ -548,35 +561,6 @@ export const useIOSCompositionCoordinator = ({
 
   // ---- 公開: ルーティング（beforeinput / input / keydown の最上段） ----------
 
-  /**
-   * keydown 安全ガード（selection ref 記録・W3 削除より前に呼ぶ）。
-   * true なら keydown 処理を素通しする。
-   */
-  const guardKeydown = useCallback(
-    (native: { isComposing?: boolean; keyCode?: number }): boolean => {
-      if (!ios()) return false;
-      return phaseRef.current !== 'idle' || native.isComposing === true || native.keyCode === 229;
-    },
-    [ios],
-  );
-
-  /**
-   * iOS の idle 削除（Backspace/Delete）は native に委譲する。
-   *
-   * 既存の W3/W5 削除は UTF-16 の selectionStart を code point 配列の添字として使う
-   * 混用計算のため、サロゲートペア（絵文字）があると 1 ずれて splice が空振りする一方、
-   * preventDefault で native の削除まで潰していた（1 打目で消えない不具合）。
-   * native は書記素単位で正しく削除するので、iOS では介入せず settling → 静穏 reconcile
-   * で状態同期・正規化（行リフロー）だけを行う。
-   */
-  const shouldDeferIdleDeletionToNative = useCallback(
-    (key: string): boolean => {
-      if (!ios()) return false;
-      return phaseRef.current === 'idle' && (key === 'Backspace' || key === 'Delete');
-    },
-    [ios],
-  );
-
   /** idle で pendingNormalize が残っている場合、native 編集の前に同期正規化する */
   const ensureIdleNormalized = useCallback(
     (el: HTMLTextAreaElement) => {
@@ -691,46 +675,28 @@ export const useIOSCompositionCoordinator = ({
         isCompositionRelatedEvent(native) || native.inputType === 'insertReplacementText';
       if (phaseRef.current === 'idle' && !related) {
         // idle の削除は native に委譲（preventDefault しない）。settling に入れて
-        // 後続 input → 静穏 reconcile で状態同期・行リフローを行う
+        // 後続 input → 静穏 reconcile で状態同期・行リフローを行う。auto-break 隣接の
+        // 削除（人工改行だけが消え diff 上は manual 不変）は reconcile が inputType を見て
+        // 隣接セルの削除に補正する（applyIdleEdit）。
+        // 注: 実ブラウザでは React の onBeforeInput は削除で発火しない（textInput 合成）ため、
+        // この分岐は routeInput 側の同じ分岐の予備
         if ((native.inputType ?? '').startsWith('delete')) {
-          // 例外: auto-break 隣接の collapsed 削除は native に任せない — 人工改行だけが
-          // 消え、diff は manual 不変 → reconcile が改行を書き戻し「無反応」になる。
-          // legacy（W5）の UTF-16 セル削除経路（preventDefault + 手動適用）で処理させる。
-          // DOM が committed rendered と不一致（pendingNormalize 等）の場合は判定不能
-          // なので従来どおり委譲へ倒す（事前正規化はしない — beforeinput 中の value 書換は
-          // native 削除の対象範囲とズレ得るため）。
-          // 既知の非対称（許容・自己回復）: (1) beforeinput が欠落し input 段のみで捕捉
-          // した削除、(2) 直前の削除の settling 中（2rAF 静穏前）に届いた境界削除は
-          // この例外を通らず、行境界では 1 打が無反応になる（次の打鍵で回復する）
-          const { committed } = ensureModels();
-          if (
-            el.value === committed.maps.renderedText &&
-            isCollapsedDeletionAtAutoBreak(
-              committed.maps,
-              el.selectionStart ?? 0,
-              el.selectionEnd ?? el.selectionStart ?? 0,
-              native.inputType ?? '',
-            )
-          ) {
-            return false;
-          }
           invalidateToken(); // 通常編集の開始 = 前セッションの straggler 証拠を無効化
           sessionRef.current.endObserved = true;
           phaseRef.current = 'settling';
+          idleDeleteRef.current = {
+            inputType: native.inputType ?? '',
+            preEditSelection: refs.preEditSelectionRef.current,
+          };
           return true;
         }
         ensureIdleNormalized(el);
         return false; // 通常入力は legacy（W5）へ
       }
-      // stale な keydown 由来 ref を破棄（誤分類防止）
-      refs.processedByKeydownRef.current = false;
-      refs.lastDeleteKeyRef.current = null;
-      refs.keydownSelStartRef.current = null;
-      refs.keydownSelEndRef.current = null;
       classifyAndTransition(el, native, 'beforeinput');
       return true;
     },
-    [classifyAndTransition, ensureIdleNormalized, ensureModels, ios, refs],
+    [classifyAndTransition, ensureIdleNormalized, invalidateToken, ios, refs],
   );
 
   /** input 最上段のルーティング。true = consumed（view 更新・再スケジュール込み） */
@@ -746,22 +712,24 @@ export const useIOSCompositionCoordinator = ({
           invalidateToken(); // 通常編集の開始 = 前セッションの straggler 証拠を無効化
           sessionRef.current.endObserved = true;
           phaseRef.current = 'settling';
-          // fall through: 下の consumed 経路（ref 破棄 → 再スケジュール → view 更新）へ
+          // 編集前 selection は keydown / select で記録済み（削除後の selectionchange は
+          // 非同期なので、この時点ではまだ編集前の値）
+          idleDeleteRef.current = {
+            inputType: native.inputType ?? '',
+            preEditSelection: refs.preEditSelectionRef.current,
+          };
+          // fall through: 下の consumed 経路（再スケジュール → view 更新）へ
         } else {
           return false;
         }
       }
-      refs.processedByKeydownRef.current = false;
-      refs.lastDeleteKeyRef.current = null;
-      refs.keydownSelStartRef.current = null;
-      refs.keydownSelEndRef.current = null;
       classifyAndTransition(el, native, 'input');
       // DOM は ground truth: 読み取り専用で view/表示/draft/caret を更新
       pushView(el);
       updateCaretFromView(el);
       return true;
     },
-    [classifyAndTransition, ios, pushView, refs, updateCaretFromView],
+    [classifyAndTransition, invalidateToken, ios, pushView, refs, updateCaretFromView],
   );
 
   // ---- 公開: idle 編集・外部同期 --------------------------------------------
@@ -910,8 +878,6 @@ export const useIOSCompositionCoordinator = ({
       ios,
       routeBeforeInput,
       routeInput,
-      guardKeydown,
-      shouldDeferIdleDeletionToNative,
       ensureIdleNormalized,
       onCompositionStart,
       onCompositionEnd,
@@ -930,8 +896,6 @@ export const useIOSCompositionCoordinator = ({
       ios,
       routeBeforeInput,
       routeInput,
-      guardKeydown,
-      shouldDeferIdleDeletionToNative,
       ensureIdleNormalized,
       onCompositionStart,
       onCompositionEnd,

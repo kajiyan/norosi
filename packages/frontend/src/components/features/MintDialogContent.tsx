@@ -1,25 +1,20 @@
 'use client';
 
 import { useId } from 'react';
-import dynamic from 'next/dynamic';
-import Link from 'next/link';
+import { useTranslations } from 'next-intl';
+import { Link } from '@/i18n/navigation';
 import { useSelector } from 'react-redux';
 import { cn } from '@/lib/cn';
+import { getChainName } from '@/lib/chain/chainUtils';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/Dialog/Dialog';
 import { Button } from '@/components/ui/Button';
 import { Genkouyoushi, type GenkouyoushiHandle } from '@/components/features/Genkouyoushi';
+import { LazyNorosi2D } from '@/components/features/Norosi2D/lazy';
 import { LocationStatus } from '@/components/features/LocationStatus';
 import { MintSubmitStatus } from '@/components/features/MintSubmitStatus';
 import { selectLocationUiStatus } from '@/lib/slices/sensorSlice';
 import { useNorosiDialogAnimation, useEffectiveWeatherColorIndex } from '@/hooks';
 import { NOROSI_MODAL_DEFAULTS, NOROSI_GROUP_HEIGHT_RATIOS } from '@/lib/constants/norosiAnimation';
-import { mintPrivacyDisclosure } from '@/lib/constants/mintPrivacyDisclosure';
-
-// Dynamic import to avoid SSR issues with Paper.js canvas
-const Norosi2D = dynamic(
-  () => import('@/components/features/Norosi2D/Norosi2D').then((mod) => mod.Norosi2D),
-  { ssr: false },
-);
 
 interface MintDialogContentProps {
   isOpen: boolean;
@@ -29,6 +24,13 @@ interface MintDialogContentProps {
   onSubmit: () => void;
   canSubmit: boolean;
   isSubmitting: boolean;
+  /**
+   * Keep the Cancel button usable while submitting. True only while a SIWE attempt is
+   * pending (nothing on-chain has started), so a mobile deep link the browser dropped is
+   * not a dead end: Cancel closes the form; the wallet prompt stays answerable and the next
+   * submit waits on that same prompt.
+   */
+  canCancel?: boolean;
   isWalletConnected: boolean;
   /**
    * Wrong-network recovery: when true (on-chain mint on the wrong wallet chain),
@@ -72,6 +74,7 @@ export function MintDialogContent({
   onSubmit,
   canSubmit,
   isSubmitting,
+  canCancel = false,
   isWalletConnected,
   showSwitchNetwork,
   onSwitchNetwork,
@@ -81,6 +84,8 @@ export function MintDialogContent({
   genkouyoushiRef,
   onDraftStateChange,
 }: MintDialogContentProps) {
+  const t = useTranslations('Mint');
+
   // Location gates the input: no fresh position → the paper is overlaid and
   // the textarea is disabled (typing into it would only be rejected at submit)
   const locationReady = useSelector(selectLocationUiStatus) === 'ready';
@@ -89,6 +94,8 @@ export function MintDialogContent({
   // (aria-describedby). useId() avoids a duplicate-id collision if this dialog
   // and ChainMintModal's relay dialog are open at once (Issue #214).
   const instructionsId = useId();
+  // Says why the primary button switches networks (its short ja label has no object).
+  const wrongNetworkId = useId();
 
   // Centralized hook handles wallet state + weather fetch status
   const effectiveColorIndex = useEffectiveWeatherColorIndex();
@@ -108,7 +115,7 @@ export function MintDialogContent({
   };
 
   // Button label based on wallet connection
-  const buttonLabel = isWalletConnected ? 'Mint' : 'Light';
+  const buttonLabel = isWalletConnected ? t('dialog.submit.mint') : t('dialog.submit.light');
 
   // Primary-button priority: submitting > network switch > normal submit. A
   // wrong-network state only surfaces the switch action while NOT submitting, so
@@ -135,7 +142,7 @@ export function MintDialogContent({
       >
         {/* Hidden title for accessibility */}
         <DialogTitle className="sr-only">
-          {isWalletConnected ? 'Mint a signal' : 'Light a smoke signal'}
+          {isWalletConnected ? t('dialog.aria.titleMint') : t('dialog.aria.titleLight')}
         </DialogTitle>
 
         {/* Internal wrapper - establishes containing block for Norosi2D */}
@@ -145,9 +152,12 @@ export function MintDialogContent({
           <div className="py-6 flex justify-center relative z-[1]">
             <div className="w-[300px] flex flex-col gap-2">
               {/* Instructions - left aligned */}
-              <p id={instructionsId} className="text-base text-gray-500 leading-relaxed pr-6">
-                You&apos;re about to send a signal from your current location. Please enter your
-                message.
+              {/* pre-line: the ja copy puts each sentence on its own line */}
+              <p
+                id={instructionsId}
+                className="text-base text-gray-500 leading-relaxed pr-6 whitespace-pre-line"
+              >
+                {t('dialog.instructions')}
               </p>
 
               {/* Genkouyoushi (medium size) with the location overlay layered
@@ -165,7 +175,7 @@ export function MintDialogContent({
                   textareaProps={{
                     disabled: isSubmitting || !locationReady,
                     placeholder: '',
-                    'aria-label': 'Message',
+                    'aria-label': t('form.aria.message'),
                     'aria-describedby': instructionsId,
                   }}
                 />
@@ -186,7 +196,7 @@ export function MintDialogContent({
                       onClick={onRecheckTransaction}
                       className="mt-2 w-full"
                     >
-                      Check transaction status
+                      {t('form.checkTransaction')}
                     </Button>
                   )}
                 </div>
@@ -198,45 +208,48 @@ export function MintDialogContent({
                   - Wallet connected → on-chain Mint (data is immutable)
                   - Wallet disconnected → off-chain Light post (ephemeral signal)
                   The /privacy link was restored in #156 once the redesigned
-                  page shipped. */}
+                  page shipped. Copy: Mint.privacy.* (en mirrors lib/constants/mintPrivacyDisclosure.ts). */}
               <p
                 data-testid="mint-privacy-disclosure"
                 className="text-xs text-gray-500 leading-snug"
               >
-                {mintPrivacyDisclosure(isWalletConnected)}{' '}
-                <Link
-                  href="/privacy"
-                  aria-disabled={isSubmitting ? true : undefined}
-                  className={cn(
-                    'underline underline-offset-2 rounded-sm hover:text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500',
-                    isSubmitting && 'cursor-not-allowed pointer-events-none',
-                  )}
-                  onClick={(e) => {
-                    // Modal state lives in the persistent root ClientLayout, so a
-                    // soft navigation alone would leave this dialog overlaying
-                    // /privacy. Close it before following the link (same path as
-                    // Cancel); while submitting, block the navigation entirely —
-                    // the same invariant as backdrop/Escape (the guard also covers
-                    // keyboard activation, which pointer-events-none does not).
-                    // next/link runs this handler first and skips navigation when
-                    // defaultPrevented.
-                    if (isSubmitting) {
-                      e.preventDefault();
-                      return;
-                    }
-                    // Modified clicks (cmd/ctrl/shift/alt, non-left button) open
-                    // /privacy in a new tab — next/link leaves them to the
-                    // browser — so keep this dialog and the draft in this tab.
-                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
-                      return;
-                    }
-                    onClose();
-                  }}
-                >
-                  Read the Privacy Policy
-                </Link>
-                .
+                {t.rich(isWalletConnected ? 'privacy.onchain' : 'privacy.offchain', {
+                  link: (chunks) => (
+                    <Link
+                      href="/privacy"
+                      // A new tab, so this dialog and the draft stay here: the policy is
+                      // a plain page with no way back to them.
+                      target="_blank"
+                      aria-disabled={isSubmitting ? true : undefined}
+                      className={cn(
+                        'underline underline-offset-2 rounded-sm hover:text-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500',
+                        isSubmitting && 'cursor-not-allowed pointer-events-none',
+                      )}
+                      onClick={(e) => {
+                        // While submitting, block the link — the same invariant as
+                        // backdrop/Escape (this also covers keyboard activation, which
+                        // pointer-events-none does not).
+                        if (isSubmitting) e.preventDefault();
+                      }}
+                    >
+                      {chunks}
+                    </Link>
+                  ),
+                })}
               </p>
+
+              {/* On-chain only: minting is free, but the wallet asks for gas in POL. */}
+              {isWalletConnected && (
+                <p data-testid="mint-gas-note" className="text-xs text-gray-500 leading-snug">
+                  {t('form.gasNote')}
+                </p>
+              )}
+
+              {showNetworkSwitchAction && (
+                <p id={wrongNetworkId} className="text-xs text-gray-600 leading-snug">
+                  {t('form.wrongNetwork', { chain: getChainName() })}
+                </p>
+              )}
 
               {/* Button Group - 4:6 ratio (Cancel 40%, Submit 60%) */}
               <div className="flex gap-2">
@@ -245,9 +258,9 @@ export function MintDialogContent({
                   variant="outline"
                   size="sm"
                   onClick={onClose}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting && !canCancel}
                 >
-                  Cancel
+                  {t('form.cancel')}
                 </Button>
                 <Button
                   className="basis-3/5"
@@ -258,9 +271,14 @@ export function MintDialogContent({
                   isLoading={showNetworkSwitchAction ? isSwitching : isSubmitting}
                   // Switch action is unrelated to the location status, so drop the
                   // aria-describedby link while showing it.
-                  aria-describedby={showNetworkSwitchAction ? undefined : 'mint-location-status'}
+                  aria-describedby={
+                    showNetworkSwitchAction ? wrongNetworkId : 'mint-location-status'
+                  }
+                  // ja shows a short visible label (it must fit beside the spinner);
+                  // the full wording, which contains it, is the accessible name.
+                  aria-label={showNetworkSwitchAction ? t('form.aria.switchNetwork') : undefined}
                 >
-                  {showNetworkSwitchAction ? 'Switch network' : buttonLabel}
+                  {showNetworkSwitchAction ? t('form.switchNetwork') : buttonLabel}
                 </Button>
               </div>
             </div>
@@ -277,7 +295,7 @@ export function MintDialogContent({
                 isColorReady ? '' : 'grayscale',
               )}
             >
-              <Norosi2D
+              <LazyNorosi2D
                 gradientColors={gradientColors}
                 gradientPositions={NOROSI_MODAL_DEFAULTS.GRADIENT_POSITIONS}
                 groupHeightRatio={NOROSI_GROUP_HEIGHT_RATIOS.SINGLE}

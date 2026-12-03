@@ -1,20 +1,14 @@
 // Re-export custom hooks
 export { useNorosi } from './useNorosi';
 export { useMyCollection } from './useMyCollection';
-export { useElevation, useElevationWithCoordinates } from './useElevation';
 export { useMintingLogic } from './useMintingLogic';
-export { useSiweAuth, isAuthMetaValid, getAuthAddress } from './useSiweAuth';
+export { useSiweAuth } from './useSiweAuth';
 export { useWalletReconnect } from './useWalletReconnect';
 export { useConnectionPersistence } from './useConnectionPersistence';
 export { useWalletWeatherSync } from './useWalletWeatherSync';
 export { useEffectiveWeatherColorIndex } from './useEffectiveWeatherColorIndex';
-export { useVideoStream } from './useVideoStream';
-export { useTokenDuplicateCheck } from './useTokenDuplicateCheck';
 export { useWeather, useWeatherData } from './useWeather';
 export { useSelectedNFTInRange } from './useSelectedNFTInRange';
-// export { useLocalStorage } from './useLocalStorage'
-// export { useDebounce } from './useDebounce'
-// export { useNFT } from './useNFT'
 
 // New from migration
 export { useThrottledCallback } from './useThrottledCallback';
@@ -34,11 +28,6 @@ export type {
   NorosiDialogAnimationState,
   UseNorosiDialogAnimationOptions,
 } from './useNorosiDialogAnimation';
-export { useNorosiScrollAnimation } from './useNorosiScrollAnimation';
-export type {
-  ScrollAnimationConfig,
-  NorosiScrollAnimationReturn,
-} from './useNorosiScrollAnimation';
 
 // URL coordinate parsing hook
 export { useURLCoordinates } from './useURLCoordinates';

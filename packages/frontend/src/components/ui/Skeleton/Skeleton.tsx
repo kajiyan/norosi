@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { memo, useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import type { SkeletonProps } from './types';
@@ -67,6 +68,7 @@ export const Skeleton: React.FC<SkeletonProps> = memo(
     style,
     animation = 'wave',
   }) => {
+    const t = useTranslations('Common');
     // Compute inline styles based on props
     const inlineStyles = useMemo<CSSProperties>(
       () => ({
@@ -98,9 +100,9 @@ export const Skeleton: React.FC<SkeletonProps> = memo(
         style={inlineStyles}
         role="status"
         aria-busy="true"
-        aria-label="Loading content"
+        aria-label={t('loadingContent')}
       >
-        <span className={styles.srOnly}>Loading...</span>
+        <span className={styles.srOnly}>{t('loading')}</span>
       </div>
     );
   },

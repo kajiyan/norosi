@@ -1,4 +1,4 @@
-import { cleanupTokenCacheByH3Cells, calculateH3Overlap } from '../h3CacheManager';
+import { cleanupTokenCacheByH3Cells } from '../h3CacheManager';
 import type { Token } from '@/types/index';
 import { createMockToken } from '@/test-utils/createMockToken';
 
@@ -177,111 +177,6 @@ describe('H3 Cache Manager', () => {
       expect(result.tokensToKeep).toContain('1');
       expect(result.tokensToEvict).toHaveLength(1);
       expect(result.tokensToEvict).toContain('2');
-    });
-  });
-
-  describe('calculateH3Overlap', () => {
-    it('should return 1.0 for identical H3 cells', () => {
-      const cells1 = {
-        r6: ['h3r6-A', 'h3r6-B'],
-        r8: ['h3r8-A', 'h3r8-B'],
-        r10: ['h3r10-A', 'h3r10-B'],
-        r12: ['h3r12-A', 'h3r12-B'],
-      };
-
-      const cells2 = {
-        r6: ['h3r6-A', 'h3r6-B'],
-        r8: ['h3r8-A', 'h3r8-B'],
-        r10: ['h3r10-A', 'h3r10-B'],
-        r12: ['h3r12-A', 'h3r12-B'],
-      };
-
-      const overlap = calculateH3Overlap(cells1, cells2);
-      expect(overlap).toBe(1.0);
-    });
-
-    it('should return 0.0 for completely different H3 cells', () => {
-      const cells1 = {
-        r6: ['h3r6-A'],
-        r8: ['h3r8-A'],
-        r10: ['h3r10-A'],
-        r12: ['h3r12-A'],
-      };
-
-      const cells2 = {
-        r6: ['h3r6-B'],
-        r8: ['h3r8-B'],
-        r10: ['h3r10-B'],
-        r12: ['h3r12-B'],
-      };
-
-      const overlap = calculateH3Overlap(cells1, cells2);
-      expect(overlap).toBe(0.0);
-    });
-
-    it('should return Jaccard index for partial overlap', () => {
-      const cells1 = {
-        r6: ['h3r6-A', 'h3r6-B'],
-        r8: ['h3r8-A', 'h3r8-B'],
-        r10: ['h3r10-A', 'h3r10-B'],
-        r12: ['h3r12-A', 'h3r12-B'],
-      };
-
-      const cells2 = {
-        r6: ['h3r6-A', 'h3r6-C'], // intersection=1, union=3 → 1/3
-        r8: ['h3r8-A', 'h3r8-C'], // intersection=1, union=3 → 1/3
-        r10: ['h3r10-A', 'h3r10-C'], // intersection=1, union=3 → 1/3
-        r12: ['h3r12-A', 'h3r12-C'], // intersection=1, union=3 → 1/3
-      };
-
-      const overlap = calculateH3Overlap(cells1, cells2);
-      // Jaccard index: intersection/union = 1/3 per resolution, average = 1/3
-      expect(overlap).toBeCloseTo(1 / 3, 5);
-    });
-
-    it('should handle empty arrays', () => {
-      const cells1 = {
-        r6: [],
-        r8: [],
-        r10: [],
-        r12: [],
-      };
-
-      const cells2 = {
-        r6: ['h3r6-A'],
-        r8: ['h3r8-A'],
-        r10: ['h3r10-A'],
-        r12: ['h3r12-A'],
-      };
-
-      const overlap = calculateH3Overlap(cells1, cells2);
-      expect(overlap).toBe(0.0);
-    });
-
-    it('should average overlap across all resolutions', () => {
-      const cells1 = {
-        r6: ['h3r6-A'], // No overlap
-        r8: ['h3r8-A'], // Full overlap
-        r10: ['h3r10-A', 'h3r10-B'], // 50% overlap
-        r12: ['h3r12-A', 'h3r12-B', 'h3r12-C'], // 33% overlap
-      };
-
-      const cells2 = {
-        r6: ['h3r6-B'],
-        r8: ['h3r8-A'],
-        r10: ['h3r10-A', 'h3r10-C'],
-        r12: ['h3r12-A', 'h3r12-D', 'h3r12-E'],
-      };
-
-      const overlap = calculateH3Overlap(cells1, cells2);
-
-      // Jaccard index per resolution:
-      // r6: intersection=0, union=2 → 0/2 = 0.0
-      // r8: intersection=1, union=1 → 1/1 = 1.0
-      // r10: intersection=1, union=3 → 1/3 ≈ 0.333
-      // r12: intersection=1, union=5 → 1/5 = 0.2
-      // Average: (0.0 + 1.0 + 0.333 + 0.2) / 4 ≈ 0.383
-      expect(overlap).toBeCloseTo(0.383, 2);
     });
   });
 });

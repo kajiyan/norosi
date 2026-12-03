@@ -3,7 +3,6 @@ import {
   getSignalQuality,
   getElevationBonus,
   getActivityDecay,
-  getNightMultiplier,
   isNightTime,
   calculateSmokeReach,
   calculateObserverVisibility,
@@ -11,6 +10,7 @@ import {
   smokeReachToHeight,
   smokeReachToMarqueeWidth,
   NOROSI_OBSERVATION_CONFIG,
+  MAX_RELAY_DISTANCE_M,
   type SmokeReachInput,
 } from '../norosiObservation';
 
@@ -103,38 +103,37 @@ describe('getActivityDecay', () => {
   });
 });
 
-describe('getNightMultiplier', () => {
-  it('returns 1.5 for clear (fire stands out)', () => {
-    expect(getNightMultiplier(0)).toBe(1.5);
-  });
-
-  it('returns 0.3 for fog', () => {
-    expect(getNightMultiplier(12)).toBe(0.3);
-  });
-
-  it('returns 1.0 for invalid index', () => {
-    expect(getNightMultiplier(99)).toBe(1.0);
-  });
-});
-
 describe('isNightTime', () => {
-  it('returns false for noon', () => {
-    // Create a timestamp at local noon
-    const noon = new Date();
-    noon.setHours(12, 0, 0, 0);
-    expect(isNightTime(Math.floor(noon.getTime() / 1000))).toBe(false);
+  const NAGOYA = { latitude: 35.18, longitude: 136.91 };
+  const TROMSO = { latitude: 69.65, longitude: 18.96 };
+  const utc = (y: number, mo: number, d: number, h: number, mi: number) =>
+    Math.floor(Date.UTC(y, mo - 1, d, h, mi) / 1000);
+
+  // Nagoya is UTC+9; the comments give local time and the sun's altitude.
+  it.each([
+    ['noon', utc(2026, 6, 21, 3, 0), false], // 12:00, +78°
+    ['midnight', utc(2026, 6, 20, 15, 0), true], // 00:00, −31°
+    ['a June evening after 18:00 (sun still up)', utc(2026, 6, 21, 9, 30), false], // 18:30, +6.5°
+    ['June civil twilight', utc(2026, 6, 21, 10, 25), false], // 19:25, −3.4°
+    ['a June evening past civil twilight', utc(2026, 6, 21, 10, 50), true], // 19:50, −7.7°
+    ['a December evening before 18:00 (already dark)', utc(2026, 12, 21, 8, 30), true], // 17:30, −9.3°
+  ])('Nagoya: %s → %s', (_label, ts, expected) => {
+    expect(isNightTime(NAGOYA, ts)).toBe(expected);
   });
 
-  it('returns true for midnight', () => {
-    const midnight = new Date();
-    midnight.setHours(0, 0, 0, 0);
-    expect(isNightTime(Math.floor(midnight.getTime() / 1000))).toBe(true);
+  it('follows the sun at the poles (midnight sun is day)', () => {
+    expect(isNightTime(TROMSO, utc(2026, 6, 21, 22, 0))).toBe(false); // 00:00 local, +3.5°
   });
 
-  it('returns true for 22:00', () => {
-    const night = new Date();
-    night.setHours(22, 0, 0, 0);
-    expect(isNightTime(Math.floor(night.getTime() / 1000))).toBe(true);
+  it('falls back to the device clock (18:00-06:00) without a position', () => {
+    const at = (h: number) => {
+      const d = new Date();
+      d.setHours(h, 0, 0, 0);
+      return Math.floor(d.getTime() / 1000);
+    };
+    expect(isNightTime(null, at(12))).toBe(false);
+    expect(isNightTime(null, at(0))).toBe(true);
+    expect(isNightTime(null, at(22))).toBe(true);
   });
 });
 
@@ -192,34 +191,39 @@ describe('calculateSmokeReach', () => {
 
 describe('calculateObserverVisibility', () => {
   it('returns 10km for clear daytime', () => {
-    // Use a noon timestamp
-    const noon = new Date();
-    noon.setHours(12, 0, 0, 0);
-    const ts = Math.floor(noon.getTime() / 1000);
-    expect(calculateObserverVisibility(0, ts)).toBe(10000);
+    expect(calculateObserverVisibility(0, false)).toBe(10000);
   });
 
   it('applies night multiplier at night', () => {
-    const night = new Date();
-    night.setHours(22, 0, 0, 0);
-    const ts = Math.floor(night.getTime() / 1000);
     // Clear night: 10000 × 1.5 = 15000
-    expect(calculateObserverVisibility(0, ts)).toBe(15000);
+    expect(calculateObserverVisibility(0, true)).toBe(15000);
   });
 
   it('reduces visibility for fog at night', () => {
-    const night = new Date();
-    night.setHours(22, 0, 0, 0);
-    const ts = Math.floor(night.getTime() / 1000);
     // Fog night: 1000 × 0.3 = 300
-    expect(calculateObserverVisibility(12, ts)).toBe(300);
+    expect(calculateObserverVisibility(12, true)).toBe(300);
   });
 
-  it('returns default for null colorIndex', () => {
-    const noon = new Date();
-    noon.setHours(12, 0, 0, 0);
-    const ts = Math.floor(noon.getTime() / 1000);
-    expect(calculateObserverVisibility(null, ts)).toBe(4000);
+  it.each([null, 13, 99])(
+    'treats unknown weather (%s) as the server residual, Partly Cloudy, day and night',
+    (colorIndex) => {
+      expect(calculateObserverVisibility(colorIndex, false)).toBe(6000);
+      expect(calculateObserverVisibility(colorIndex, true)).toBe(
+        calculateObserverVisibility(2, true),
+      );
+    },
+  );
+});
+
+describe('MAX_RELAY_DISTANCE_M', () => {
+  it('never rejects a relay the client can show as observable', () => {
+    const maxObserver = Math.max(
+      ...Array.from({ length: 13 }, (_, i) => calculateObserverVisibility(i, true)),
+      ...Array.from({ length: 13 }, (_, i) => calculateObserverVisibility(i, false)),
+    );
+    expect(MAX_RELAY_DISTANCE_M).toBeGreaterThanOrEqual(
+      maxObserver + NOROSI_OBSERVATION_CONFIG.MAX_SMOKE_REACH,
+    );
   });
 });
 
@@ -263,6 +267,12 @@ describe('smokeReachToMarqueeWidth', () => {
   it('returns 360px for maximum smokeReach', () => {
     expect(smokeReachToMarqueeWidth(NOROSI_OBSERVATION_CONFIG.MAX_SMOKE_REACH)).toBe(360);
   });
+
+  it('returns whole px, unchanged by the second-to-second growth of smokeReach', () => {
+    // 450 + 11738 × 0.3 → 178px; +0.03m (≈1s of growth) stays on the same px
+    expect(smokeReachToMarqueeWidth(3971.4)).toBe(178);
+    expect(smokeReachToMarqueeWidth(3971.43)).toBe(178);
+  });
 });
 
 describe('Scenario verification (plan §3d)', () => {
@@ -271,7 +281,7 @@ describe('Scenario verification (plan §3d)', () => {
     noon.setHours(12, 0, 0, 0);
     const ts = Math.floor(noon.getTime() / 1000);
 
-    const rObserver = calculateObserverVisibility(0, ts); // clear day: 10km
+    const rObserver = calculateObserverVisibility(0, false); // clear day: 10km
     const rSmoke = calculateSmokeReach(
       {
         createdAt: ts - SEVEN_DAYS,
@@ -293,7 +303,7 @@ describe('Scenario verification (plan §3d)', () => {
     noon.setHours(12, 0, 0, 0);
     const ts = Math.floor(noon.getTime() / 1000);
 
-    const rObserver = calculateObserverVisibility(6, ts); // moderate rain: 2km
+    const rObserver = calculateObserverVisibility(6, false); // moderate rain: 2km
     const rSmoke = calculateSmokeReach(
       {
         createdAt: ts - ONE_HOUR,

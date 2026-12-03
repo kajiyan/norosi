@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { isMobileDevice } from '@/lib/platform/isMobileDevice';
 
 /**
  * Detects whether the AR (DeviceOrientation) flow should be exposed in the UI.
@@ -17,8 +18,15 @@ import { useState, useEffect } from 'react';
  *   would lock to false on iPhone and hide the AR toggle, since the
  *   permission request lives inside ARView and ARView can only be mounted via
  *   that very toggle (deadlock). We therefore treat the presence of
- *   `requestPermission` as a capability signal and surface the UI immediately;
- *   the actual grant is requested at the moment the user taps the toggle.
+ *   `requestPermission` on a phone, tablet or other touch device as a
+ *   capability signal and surface the UI immediately; the actual grant is
+ *   requested at the moment the user taps the toggle. Chrome now ships
+ *   `requestPermission` on every platform, desktop included, so it is not enough
+ *   on a desktop without touch input: that one still has to pass the event probe
+ *   below. The probe only works while the motion permission is already granted
+ *   (Chrome's current default) — the spec dispatches no events before that —
+ *   which is why touch devices (iPadOS, Windows and ChromeOS convertibles all
+ *   present desktop UAs) are not probed.
  *
  * Non-iOS path:
  *   keep the event-based probe so true desktop browsers (no IMU) collapse to
@@ -38,19 +46,21 @@ export function useDeviceOrientationSupport(): boolean | null {
       return;
     }
 
-    // iOS 13+ Safari capability signal — permission is requested later by
-    // ViewToggle / DeviceOrientationControls under a user gesture.
+    // Phone/tablet/touch capability signal (iOS 13+, and Chrome's permission API)
+    // — permission is requested later by ViewToggle / DeviceOrientationControls
+    // under a user gesture.
     const reqPerm = (
       window.DeviceOrientationEvent as unknown as {
         requestPermission?: () => Promise<PermissionState>;
       }
     ).requestPermission;
-    if (typeof reqPerm === 'function') {
+    // `> 1` as in isIPadDesktopUa: some desktops (pen digitizers, remote desktop) report 1.
+    if (typeof reqPerm === 'function' && (isMobileDevice() || navigator.maxTouchPoints > 1)) {
       setIsSupported(true);
       return;
     }
 
-    // Non-iOS path: probe for actual event firing.
+    // Everything else (desktops without touch included): probe for actual sensor readings.
     let resolved = false;
     const timeout = setTimeout(() => {
       if (!resolved) {

@@ -1,4 +1,4 @@
-import { fetchGSIElevation, fetchOpenMeteoElevation, keyFor, elevationCache } from '../index';
+import { fetchGSIElevation, fetchOpenMeteoElevation } from '../index';
 
 // Mock fetch globally
 global.fetch = jest.fn();
@@ -9,35 +9,10 @@ describe('Elevation Core API Functions', () => {
   beforeEach(() => {
     mockFetch = fetch as jest.MockedFunction<typeof fetch>;
     mockFetch.mockReset();
-    elevationCache.clear();
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
-  });
-
-  describe('keyFor', () => {
-    it('should generate consistent cache keys', () => {
-      expect(keyFor(35.6584, 139.7454)).toBe('35.66,139.74');
-      expect(keyFor(35.6584, 139.7454)).toBe('35.66,139.74');
-    });
-
-    it('should round coordinates to improve cache hit probability', () => {
-      // Coordinates within ~0.02 degree should have same key
-      expect(keyFor(35.6584, 139.7454)).toBe('35.66,139.74');
-      expect(keyFor(35.6592, 139.7461)).toBe('35.66,139.74');
-      expect(keyFor(35.6601, 139.7448)).toBe('35.66,139.74');
-    });
-
-    it('should handle negative coordinates', () => {
-      expect(keyFor(-36.2048, -116.8419)).toBe('-36.2,-116.84');
-    });
-
-    it('should handle coordinates at boundaries', () => {
-      expect(keyFor(0, 0)).toBe('0,0');
-      expect(keyFor(90, 180)).toBe('90,180');
-      expect(keyFor(-90, -180)).toBe('-90,-180');
-    });
   });
 
   describe('fetchOpenMeteoElevation', () => {
@@ -58,7 +33,7 @@ describe('Elevation Core API Functions', () => {
         expect.objectContaining({
           href: 'https://api.open-meteo.com/v1/elevation?latitude=35.6584&longitude=139.7454',
         }),
-        { signal: undefined },
+        { signal: expect.any(AbortSignal) },
       );
     });
 
@@ -72,7 +47,11 @@ describe('Elevation Core API Functions', () => {
       const controller = new AbortController();
       await fetchOpenMeteoElevation(35.6584, 139.7454, controller.signal);
 
-      expect(mockFetch).toHaveBeenCalledWith(expect.any(URL), { signal: controller.signal });
+      // The attempt has its own signal (openMeteoFetch.ts) that ends with the caller's.
+      const passed = mockFetch.mock.calls[0][1]!.signal!;
+      expect(passed.aborted).toBe(false);
+      controller.abort();
+      expect(passed.aborted).toBe(true);
     });
 
     it('should round elevation to integer - positive values', async () => {
@@ -84,7 +63,6 @@ describe('Elevation Core API Functions', () => {
       let result = await fetchOpenMeteoElevation(10, 10);
       expect(result).toBe(42);
 
-      // Use different coordinates to avoid cache hit
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({ elevation: [42.5] }),
@@ -103,7 +81,6 @@ describe('Elevation Core API Functions', () => {
       let result = await fetchOpenMeteoElevation(30, 30);
       expect(result).toBe(-86);
 
-      // Use different coordinates to avoid cache hit
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({ elevation: [-86.6] }),
@@ -113,44 +90,16 @@ describe('Elevation Core API Functions', () => {
       expect(result).toBe(-87);
     });
 
-    it('should cache results with TTL', async () => {
-      const mockResponse = { elevation: [42.0] };
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: async () => mockResponse,
-      } as Response);
+    it('asks for every point, however close to the last one', async () => {
+      // About 670 m apart on a slope, within one 0.02° cell: a cache keyed by that cell used to
+      // hand the second mint the first point's elevation.
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ elevation: [520] }) } as Response)
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ elevation: [180] }) } as Response);
 
-      const testLat = 50,
-        testLon = 50;
-      const key = keyFor(testLat, testLon);
-      expect(elevationCache.get(key)).toBe(null);
-
-      const elevation1 = await fetchOpenMeteoElevation(testLat, testLon);
-
-      expect(elevation1).toBe(42);
-      expect(elevationCache.get(key)).toBe(42);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-
-      // Second call should use cache
-      const elevation2 = await fetchOpenMeteoElevation(testLat, testLon);
-
-      expect(elevation2).toBe(42);
-      expect(mockFetch).toHaveBeenCalledTimes(1); // No additional API call
-    });
-
-    it('should return cached value when TTL not expired', async () => {
-      const testLat = 60,
-        testLon = 60;
-      const key = keyFor(testLat, testLon);
-
-      // Set up cache entry
-      elevationCache.set(key, 38);
-
-      // Should return cached value without making a fetch call
-      const elevation = await fetchOpenMeteoElevation(testLat, testLon);
-
-      expect(elevation).toBe(38);
-      expect(mockFetch).not.toHaveBeenCalled();
+      expect(await fetchOpenMeteoElevation(35.6249, 139.2449)).toBe(520);
+      expect(await fetchOpenMeteoElevation(35.6299, 139.249)).toBe(180);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
     it('should handle API errors', async () => {
@@ -164,10 +113,11 @@ describe('Elevation Core API Functions', () => {
       );
     });
 
-    it('should handle network errors', async () => {
-      mockFetch.mockRejectedValueOnce(new Error('Network error'));
+    it('should handle network errors once a new connection has failed too', async () => {
+      mockFetch.mockRejectedValue(new Error('Network error'));
 
       await expect(fetchOpenMeteoElevation(35.6584, 139.7454)).rejects.toThrow('Network error');
+      expect(mockFetch).toHaveBeenCalledTimes(3);
     });
 
     it('should handle invalid response format', async () => {
@@ -192,36 +142,6 @@ describe('Elevation Core API Functions', () => {
       }
     });
 
-    it('should handle Mount Everest elevation', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ elevation: [8849] }),
-      } as Response);
-
-      const result = await fetchOpenMeteoElevation(27.9881, 86.925);
-      expect(result).toBe(8849);
-    });
-
-    it('should handle Mariana Trench depth', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ elevation: [-11034] }),
-      } as Response);
-
-      const result = await fetchOpenMeteoElevation(11.373, 142.591);
-      expect(result).toBe(-11034);
-    });
-
-    it('should handle sea level elevation', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ elevation: [0] }),
-      } as Response);
-
-      const result = await fetchOpenMeteoElevation(0, 0);
-      expect(result).toBe(0);
-    });
-
     it('should handle different coordinate formats', async () => {
       const coordinates = [
         [35.6584, 139.7454], // Tokyo
@@ -244,7 +164,7 @@ describe('Elevation Core API Functions', () => {
           expect.objectContaining({
             href: `https://api.open-meteo.com/v1/elevation?latitude=${lat}&longitude=${lon}`,
           }),
-          { signal: undefined },
+          { signal: expect.any(AbortSignal) },
         );
       }
     });
@@ -332,22 +252,48 @@ describe('Elevation Core API Functions', () => {
       await expect(fetchGSIElevation(35.6, 139.7)).rejects.toThrow('GSI Elevation API error: 429');
     });
 
-    it('caches successful results with rounded value', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ elevation: 42.7, hsrc: '5m（レーザ）' }),
-      } as Response);
+    it('asks for every point, however close to the last one (rounded value)', async () => {
+      // About 670 m apart on a slope, within one 0.02° cell (see the Open-Meteo case above).
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ elevation: 520.4, hsrc: '5m（レーザ）' }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ elevation: 180.7, hsrc: '5m（レーザ）' }),
+        } as Response);
 
-      const first = await fetchGSIElevation(35.5, 139.5);
-      expect(first).toBe(43);
-
-      // Second call hits the cache and must not issue another fetch.
-      const second = await fetchGSIElevation(35.5, 139.5);
-      expect(second).toBe(43);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(await fetchGSIElevation(35.6249, 139.2449)).toBe(520);
+      expect(await fetchGSIElevation(35.6299, 139.249)).toBe(181);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
-    it('passes AbortSignal to fetch', async () => {
+    it('gives up on a GSI that has not answered in 5 s, so the fallback still has time', async () => {
+      jest.useFakeTimers();
+      try {
+        mockFetch.mockImplementation(
+          (_input, init) =>
+            new Promise((_resolve, reject) => {
+              init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason));
+            }),
+        );
+        let settled = false;
+        const result = fetchGSIElevation(35.6812, 139.7671, new AbortController().signal).finally(
+          () => (settled = true),
+        );
+        const rejected = expect(result).rejects.toThrow('GSI did not answer in 5000 ms');
+
+        await jest.advanceTimersByTimeAsync(4_999);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+        await rejected;
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("ends with the caller's signal (the route's budget) as well as its own 5 s", async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({ elevation: 100, hsrc: '5m（レーザ）' }),
@@ -356,7 +302,11 @@ describe('Elevation Core API Functions', () => {
       const controller = new AbortController();
       await fetchGSIElevation(35.7, 139.4, controller.signal);
 
-      expect(mockFetch).toHaveBeenCalledWith(expect.any(URL), { signal: controller.signal });
+      // The signal passed to fetch combines both; aborting the caller must abort it.
+      const passed = mockFetch.mock.calls[0][1]!.signal!;
+      expect(passed.aborted).toBe(false);
+      controller.abort();
+      expect(passed.aborted).toBe(true);
     });
   });
 });

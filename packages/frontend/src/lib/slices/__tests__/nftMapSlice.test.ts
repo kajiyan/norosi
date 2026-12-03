@@ -1,10 +1,7 @@
 import { configureStore } from '@reduxjs/toolkit';
 import nftMapReducer, {
   fetchTokensForViewport,
-  clearTokens,
-  clearError,
   updateViewport,
-  setVisibleTokens,
   setSelectedToken,
   selectVisibleTokens,
   selectMapLoading,
@@ -75,7 +72,7 @@ const createNftMapInitialState = (overrides: Partial<NFTMapState> = {}): NFTMapS
   selectedTokenId: null,
   selectedTreeId: null,
   selectedTreeTokenIds: [],
-  treeTokensLoading: false,
+  treeSelectionRequestId: null,
   sessionCutoffEpochSec: 0,
   sessionCutoffStatus: 'idle',
   sessionCutoffRevision: 0,
@@ -132,44 +129,6 @@ describe('nftMapSlice', () => {
   });
 
   describe('reducers', () => {
-    describe('clearTokens', () => {
-      it('should clear all tokens', () => {
-        // First add some data using the proper actions
-        store.dispatch(setVisibleTokens(['1', '2']));
-
-        store.dispatch(clearTokens());
-
-        const state = store.getState().nftMap;
-        expect(state.tokens).toEqual({});
-        expect(state.visibleTokenIds).toEqual([]);
-        expect(state.h3Cells).toEqual({ r6: [], r8: [], r10: [], r12: [] });
-
-        // Cache metadata should also be cleared (via nftMapCacheSlice extraReducers)
-        const cacheState = store.getState().nftMapCache;
-        expect(cacheState.cachedTokenIds).toEqual([]);
-        expect(cacheState.tokenAccessTimestamps).toEqual({});
-        expect(cacheState.tokenH3Cells).toEqual({});
-      });
-    });
-
-    describe('clearError', () => {
-      it('should clear error state', () => {
-        // Set up store with initial error
-        store = configureStore({
-          reducer: { nftMap: nftMapReducer, nftMapCache: nftMapCacheReducer },
-          preloadedState: {
-            nftMap: createNftMapInitialState({ error: 'Test error' }),
-            nftMapCache: createCacheInitialState(),
-          },
-        });
-
-        store.dispatch(clearError());
-
-        const state = store.getState().nftMap;
-        expect(state.error).toBeNull();
-      });
-    });
-
     describe('updateViewport', () => {
       it('should update viewport state', () => {
         const viewport = {
@@ -182,17 +141,6 @@ describe('nftMapSlice', () => {
 
         const state = store.getState().nftMap;
         expect(state.viewport).toEqual(viewport);
-      });
-    });
-
-    describe('setVisibleTokens', () => {
-      it('should update visible token IDs', () => {
-        const tokenIds = ['1', '2', '3'];
-
-        store.dispatch(setVisibleTokens(tokenIds));
-
-        const state = store.getState().nftMap;
-        expect(state.visibleTokenIds).toEqual(tokenIds);
       });
     });
 

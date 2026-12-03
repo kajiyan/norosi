@@ -1,3 +1,4 @@
+import { useTranslations } from 'next-intl';
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/cn';
@@ -36,25 +37,28 @@ const UNSUPPORTED_STRIPE_PATTERN_STYLE: React.CSSProperties = {
 const WrongNetworkButton: React.FC<{ onClick?: () => void; isSwitching?: boolean }> = ({
   onClick,
   isSwitching = false,
-}) => (
-  <button
-    type="button"
-    onClick={onClick}
-    disabled={isSwitching}
-    aria-busy={isSwitching || undefined}
-    aria-label="Switch network"
-    className={cn(
-      'inline-flex items-center gap-1.5 h-10 px-2.5',
-      'border-2 border-stone-600 bg-white',
-      'text-sm font-semibold text-red-700 whitespace-nowrap',
-      'disabled:opacity-60',
-    )}
-    style={UNSUPPORTED_STRIPE_PATTERN_STYLE}
-  >
-    <AlertTriangle className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
-    <span>Switch</span>
-  </button>
-);
+}) => {
+  const t = useTranslations('Shell.header');
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={isSwitching}
+      aria-busy={isSwitching || undefined}
+      aria-label={t('switchNetwork')}
+      className={cn(
+        'inline-flex items-center gap-1.5 h-10 px-2.5',
+        'border-2 border-stone-600 bg-white',
+        'text-sm font-semibold text-red-700 whitespace-nowrap',
+        'disabled:opacity-60',
+      )}
+      style={UNSUPPORTED_STRIPE_PATTERN_STYLE}
+    >
+      <AlertTriangle className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+      <span>{t('switch')}</span>
+    </button>
+  );
+};
 
 /**
  * Header component with brand logo and wallet connection functionality.
@@ -89,7 +93,7 @@ const WrongNetworkButton: React.FC<{ onClick?: () => void; isSwitching?: boolean
 export const Header: React.FC<HeaderProps> = React.memo(
   ({
     isConnected = false,
-    buttonText = 'Connect Wallet',
+    buttonText,
     walletAddress,
     ensName,
     balance,
@@ -99,26 +103,30 @@ export const Header: React.FC<HeaderProps> = React.memo(
     onSwitchNetwork,
     isSwitching = false,
     className,
-    hideWalletControls = false,
   }) => {
+    const t = useTranslations('Shell.header');
     return (
-      <header className={cn('fixed top-0 left-0 right-0 z-40 bg-white', className)}>
+      // Only the white row is opaque/interactive: the hatched stripe below it is
+      // transparent and click-through, so the page shows (and is tappable) under it.
+      <header className={cn('pointer-events-none fixed top-0 left-0 right-0 z-40', className)}>
         {/* Safe area padding wrapper */}
-        <div className="pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
+        <div className="pointer-events-auto bg-white pt-[env(safe-area-inset-top,0px)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]">
           {/* Main header section.
-              min-h は size="sm" ウォレットボタン(40px)+py-2(16px)=56px を常に確保し、
-              条件A(ボタン非表示)でもヘッダー高さが縮まないようにする（全条件で一定）。 */}
+              min-h は size="sm" ウォレットボタン(40px)+py-2(16px)=56px を常に確保する。 */}
           <div className="bg-white flex items-center justify-between px-6 py-2 min-h-[56px]">
             {/* Logo */}
             <HeaderLogo />
 
-            {/* Wallet Connection UI (#169: hidden entirely in condition A).
+            {/* Wallet Connection UI.
                 On a wrong network the recovery button appears BESIDE the
                 AccountDropdown — never instead of it. The dropdown holds the
                 app's only manual Disconnect, which must stay reachable when the
                 switch keeps failing (unsupported connector, dead session). */}
-            {hideWalletControls ? null : !isConnected ? (
-              <ConnectWalletButton text={buttonText} onClick={onConnectWallet} />
+            {!isConnected ? (
+              <ConnectWalletButton
+                text={buttonText ?? t('connectWallet')}
+                onClick={onConnectWallet}
+              />
             ) : (
               <div className="flex items-center gap-2">
                 {showWrongNetwork && (
@@ -135,7 +143,7 @@ export const Header: React.FC<HeaderProps> = React.memo(
           </div>
         </div>
 
-        {/* Gradient border (diagonal stripes) */}
+        {/* Hatched border (diagonal stripes on a transparent ground) */}
         <div
           className="h-2 w-full"
           style={{

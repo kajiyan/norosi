@@ -102,10 +102,6 @@ jest.mock('@/components/ui/Toast', () => ({
   useToast: () => ({ addToast: mockAddToast }),
 }));
 
-jest.mock('@/lib/experiment/useExperimentCondition', () => ({
-  useExperimentCondition: () => ({ condition: null }),
-}));
-
 // Bypass the real Zod parse — return a valid signature payload so handleMint
 // reaches the mint_submitted line; `computedColorIndex` flows into the event.
 jest.mock('@/lib/validation/apiSchemas', () => ({

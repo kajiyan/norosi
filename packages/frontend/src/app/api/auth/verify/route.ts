@@ -12,6 +12,11 @@ function jsonNoStore(body: unknown, init?: ResponseInit): NextResponse {
   return res;
 }
 
+/**
+ * Error bodies carry a machine-readable `code` next to the English `error`/`message` (#50
+ * PR9b); the app picks its toast copy by code (list in docs/i18n.md). The shared rate-limit
+ * 429/503 bodies are unchanged: their `error` is already a code and the app shows no prose.
+ */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const requestId = crypto.randomUUID();
 
@@ -37,6 +42,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'VALIDATION_FAILED',
           message: 'Request body must be valid JSON',
+          code: 'INVALID_REQUEST',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -51,6 +57,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'VALIDATION_FAILED',
           message: 'Request body must be a JSON object',
+          code: 'INVALID_REQUEST',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -69,6 +76,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'VALIDATION_FAILED',
           message: 'Valid wallet address required',
+          code: 'INVALID_REQUEST',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -81,6 +89,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'VALIDATION_FAILED',
           message: 'Valid signature required',
+          code: 'INVALID_REQUEST',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -93,6 +102,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'VALIDATION_FAILED',
           message: 'Valid message required',
+          code: 'INVALID_REQUEST',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -112,6 +122,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'VALIDATION_FAILED',
           message: 'Invalid SIWE message format',
+          code: 'INVALID_REQUEST',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -130,6 +141,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'NONCE_INVALID',
           message: nonceCheck.error || 'Invalid or expired nonce',
+          code: nonceCheck.reason === 'expired' ? 'NONCE_EXPIRED' : 'NONCE_INVALID',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -150,6 +162,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'CONFIGURATION_ERROR',
           message: 'Authentication service is misconfigured',
+          code: 'INTERNAL_ERROR',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -164,6 +177,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'AUTHENTICATION_FAILED',
           message: authResult.error || 'Authentication failed',
+          code: 'AUTHENTICATION_FAILED',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -185,6 +199,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           {
             error: 'SERVICE_UNAVAILABLE',
             message: 'Authentication service is temporarily unavailable. Please try again shortly.',
+            code: 'SERVICE_UNAVAILABLE',
             retryAfter: retryAfterSeconds,
             timestamp: new Date().toISOString(),
             requestId,
@@ -196,6 +211,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'NONCE_INVALID',
           message: consumeResult.error || 'Nonce already consumed',
+          code: consumeResult.reason === 'expired' ? 'NONCE_EXPIRED' : 'NONCE_INVALID',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -223,6 +239,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'AUTHENTICATION_ERROR',
           message: 'Authentication service error',
+          code: 'INTERNAL_ERROR',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -240,6 +257,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         {
           error: 'AUTHENTICATION_ERROR',
           message: 'Authentication service error',
+          code: 'INTERNAL_ERROR',
           timestamp: new Date().toISOString(),
           requestId,
         },
@@ -293,6 +311,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       {
         error: 'AUTHENTICATION_ERROR',
         message: 'Authentication service error',
+        code: 'INTERNAL_ERROR',
         timestamp: new Date().toISOString(),
         requestId,
       },

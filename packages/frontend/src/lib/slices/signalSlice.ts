@@ -5,6 +5,7 @@ import type { ProcessedToken } from '@/types/mapTypes';
 import { signalToProcessedToken } from '@/utils/mapDataTransform';
 import { createNetworkFailure, parseClientFailure, type ClientFailure } from '@/lib/api/retryIssue';
 import { CLIENT_READ_REQUEST_TIMEOUT_MS, createBoundedAbortSignal } from '@/lib/api/boundedAbort';
+import { isSignalId } from '@/utils/signalId';
 
 export interface SignalViewportRequest {
   h3Cells: string[];
@@ -20,7 +21,6 @@ export interface FetchSignalsParams extends SignalViewportRequest {
 
 export interface SignalState {
   signals: Record<string, Signal>;
-  loading: boolean;
   failure: ClientFailure | null;
   lastFetchTime: number;
   latestViewportRequest: SignalViewportRequest | null;
@@ -30,7 +30,6 @@ export interface SignalState {
 
 const initialState: SignalState = {
   signals: {},
-  loading: false,
   failure: null,
   lastFetchTime: 0,
   latestViewportRequest: null,
@@ -38,6 +37,7 @@ const initialState: SignalState = {
   activeManualRequestId: null,
 };
 
+// Stays English in state (logs, tests); ReadServiceRetryBanner renders Map.retryBanner.signals.body.
 const SIGNAL_FAILURE_MESSAGE =
   'Map updates are temporarily unavailable. Please try again when the retry button is enabled.';
 
@@ -123,14 +123,6 @@ const signalSlice = createSlice({
       }
     },
 
-    /** Clear all signals */
-    clearSignals(state) {
-      state.signals = {};
-      state.loading = false;
-      state.activeRequestId = null;
-      state.activeManualRequestId = null;
-    },
-
     /** Record viewport intent even while a server-directed retry gate blocks I/O. */
     recordSignalViewportRequest(state, action: PayloadAction<SignalViewportRequest>) {
       state.latestViewportRequest = {
@@ -142,7 +134,6 @@ const signalSlice = createSlice({
   extraReducers: (builder) => {
     builder
       .addCase(fetchSignalsForViewport.pending, (state, action) => {
-        state.loading = true;
         state.activeRequestId = action.meta.requestId;
         if (action.meta.arg.manualRetry) {
           state.activeManualRequestId = action.meta.requestId;
@@ -156,7 +147,6 @@ const signalSlice = createSlice({
           state.activeManualRequestId = null;
         }
         if (state.activeRequestId !== action.meta.requestId) return;
-        state.loading = false;
         state.activeRequestId = null;
         state.lastFetchTime = Date.now();
         // Clear only the exact gate acknowledged by this manual attempt. A
@@ -177,7 +167,7 @@ const signalSlice = createSlice({
       .addCase(fetchSignalsForViewport.rejected, (state, action) => {
         const nextFailure = action.payload;
 
-        // Concurrent GETs and clearSignals() can make a response stale. A
+        // Concurrent GETs can make a response stale. A
         // stale success/error must not overwrite current state, but a real
         // 429/503 is still authoritative for all subsequent automatic reads.
         if (
@@ -192,7 +182,6 @@ const signalSlice = createSlice({
           state.activeManualRequestId = null;
         }
         if (state.activeRequestId !== action.meta.requestId) return;
-        state.loading = false;
         state.activeRequestId = null;
         if (!nextFailure) return;
         if (nextFailure.requiresManualRetry) return;
@@ -205,12 +194,11 @@ const signalSlice = createSlice({
   },
 });
 
-export const { insertSignal, removeExpiredSignals, clearSignals, recordSignalViewportRequest } =
+export const { insertSignal, removeExpiredSignals, recordSignalViewportRequest } =
   signalSlice.actions;
 
 // Selectors
 export const selectAllSignals = (state: RootState) => state.signal.signals;
-export const selectSignalLoading = (state: RootState) => state.signal.loading;
 export const selectSignalManualRetryLoading = (state: RootState): boolean =>
   (state.signal?.activeManualRequestId ?? null) !== null;
 export const selectSignalFailure = (state: RootState): ClientFailure | null =>
@@ -238,7 +226,7 @@ export const selectVisibleSignals = createSelector([selectAllSignals], (signals)
 export const selectProcessedSelectedSignal = createSelector(
   [selectAllSignals, (state: RootState) => state.nftMap.selectedTokenId],
   (signals, selectedTokenId): ProcessedToken | null => {
-    if (!selectedTokenId || !selectedTokenId.startsWith('sig_')) return null;
+    if (!selectedTokenId || !isSignalId(selectedTokenId)) return null;
     // Direct lookup by signalId key (O(1) instead of O(n))
     const signal = signals[selectedTokenId];
     if (!signal) return null;

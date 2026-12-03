@@ -18,5 +18,6 @@ generated/
 # Graph
 subgraph.yaml
 
-# Matchstick binary (downloaded by graph test)
+# Matchstick binary and version cache (written by graph test)
 tests/.bin/
+tests/.latest.json

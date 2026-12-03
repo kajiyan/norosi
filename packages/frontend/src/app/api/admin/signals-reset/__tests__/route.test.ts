@@ -17,6 +17,7 @@ import {
   ALLOWED_STORE,
   OVER_LIMIT_STORE,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 jest.mock('server-only', () => ({}));
 
@@ -64,7 +65,11 @@ describe('POST /api/admin/signals-reset (Issue #323 Phase 1)', () => {
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('0');
     expect(res.headers.get('X-RateLimit-Scope')).toBe('ip');
     expect(mockDeleteAllSignals).toHaveBeenCalledTimes(1);
-    expect(mockCheck).toHaveBeenCalledWith('dev:admin:signals-reset:127.0.0.1', 20, 60000);
+    expect(mockCheck).toHaveBeenCalledWith(
+      rateLimitStoreKey('ADMIN_SIGNALS_RESET_IP', '127.0.0.1'),
+      20,
+      60000,
+    );
   });
 
   it('missing Authorization → 404, nothing called', async () => {

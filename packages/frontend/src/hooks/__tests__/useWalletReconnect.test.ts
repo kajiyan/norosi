@@ -179,7 +179,6 @@ describe('useWalletReconnect', () => {
     await waitFor(() => expect(result.current.hasAttemptedReconnect).toBe(true));
     expect(result.current.reconnectionError).toBe('connector unavailable');
     expect(mockRemoveItem).toHaveBeenCalledWith('norosi-wallet-connector');
-    expect(mockRemoveItem).toHaveBeenCalledWith('norosi-wallet-connected');
   });
 
   // #135: re-entrancy guard. An `enabled: true→false→true` flip forces the effect to
@@ -218,9 +217,8 @@ describe('useWalletReconnect', () => {
     expect(result.current.hasAttemptedReconnect).toBe(true);
   });
 
-  // Issue #169: `enabled` gates the reconnect (off for condition A and until the
-  // experiment condition resolves; on for conditions B/C and the normal app).
-  it('#169: does NOT reconnect when enabled=false (condition A / unresolved)', () => {
+  // `enabled` gates the reconnect (WalletReconnectProvider holds it for the first render).
+  it('does NOT reconnect when enabled=false (first render)', () => {
     setAccount({});
 
     const mockGetItem = window.localStorage.getItem as jest.Mock;
@@ -233,7 +231,7 @@ describe('useWalletReconnect', () => {
     expect(result.current.hasAttemptedReconnect).toBe(false);
   });
 
-  it('#169: reconnects from the stored connector when enabled=true (B/C / resolved)', async () => {
+  it('reconnects from the stored connector when enabled=true (mounted)', async () => {
     setAccount({});
 
     const mockGetItem = window.localStorage.getItem as jest.Mock;

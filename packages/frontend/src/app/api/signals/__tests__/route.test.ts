@@ -15,7 +15,10 @@ import {
   expectRateLimitHeaders,
   readJson,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
+import { NextRequest } from 'next/server';
 import type { Signal } from '@/types';
+import { tokenIdToGraphBytesHex } from '@/utils/tokenId';
 
 jest.mock('server-only', () => ({}));
 
@@ -64,6 +67,7 @@ jest.mock('@/lib/dynamodb/signalStore', () => {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { GET, POST } = require('../route') as typeof import('../route');
 const mockedSignalStore = jest.requireMock('@/lib/dynamodb/signalStore') as {
+  ExpiredParentError: new () => Error;
   SignalIdempotencyConflictError: new () => Error;
   SignalIdempotencyResultGoneError: new () => Error;
 };
@@ -140,7 +144,11 @@ describe('POST /api/signals idempotency', () => {
         requestId: REQUEST_ID,
       }),
     );
-    expect(mockStoreCheck).toHaveBeenCalledWith('signal:127.0.0.1', 10, 3600000);
+    expect(mockStoreCheck).toHaveBeenCalledWith(
+      rateLimitStoreKey('SIGNAL_CREATE_IP', '127.0.0.1'),
+      10,
+      3600000,
+    );
     expect(mockFindIdempotentSignal).not.toHaveBeenCalled();
     expect(mockCreateSignalIdempotently).not.toHaveBeenCalled();
     expect(mockEmitRateLimitBlocked).toHaveBeenCalledWith(
@@ -165,6 +173,7 @@ describe('POST /api/signals idempotency', () => {
     expect(body).toEqual(
       expect.objectContaining({
         error: 'INVALID_IDEMPOTENCY_KEY',
+        code: 'INVALID_IDEMPOTENCY_KEY',
         requestId: REQUEST_ID,
       }),
     );
@@ -226,6 +235,61 @@ describe('POST /api/signals idempotency', () => {
     expect(mockCreateSignalIdempotently).not.toHaveBeenCalled();
   });
 
+  describe('NFT parent relay distance cap', () => {
+    // Subgraph Token ids (little-endian Bytes of the tokenId) — what the client sends.
+    const NEAR_NFT = tokenIdToGraphBytesHex(BigInt('356789000139765400')); // VALID_BODY's spot
+    const PARIS_NFT = tokenIdToGraphBytesHex(BigInt('488566000002352200')); // 48.8566°, 2.3522°
+    const ANTIPODAL_NFT = tokenIdToGraphBytesHex(BigInt('300007919190040234600'));
+    const ANTIPODAL_FROM = { latitude: 0.791919, longitude: 139.7654 };
+
+    it('accepts an NFT parent within the cap and roots the Signal at it', async () => {
+      const res = await POST(request({ ...VALID_BODY, parentId: NEAR_NFT, parentType: 'nft' }));
+
+      expect(res.status).toBe(201);
+      expect(mockCreateSignalIdempotently).toHaveBeenCalledWith(
+        expect.objectContaining({ parentId: NEAR_NFT, rootId: NEAR_NFT, rootType: 'nft' }),
+        expect.anything(),
+      );
+    });
+
+    it.each([
+      [
+        'too far away (Tokyo → Paris)',
+        PARIS_NFT,
+        'Parent NFT is too far away',
+        'PARENT_TOO_FAR',
+        {},
+      ],
+      // (-0.791919°, -40.2346°) is ~antipodal to (0.791919°, 139.7654°): haversine
+      // rounding once produced NaN there, which compared false against the cap.
+      [
+        'near-antipodal',
+        ANTIPODAL_NFT,
+        'Parent NFT is too far away',
+        'PARENT_TOO_FAR',
+        ANTIPODAL_FROM,
+      ],
+      ['not a token id', 'token-1', 'parentId must be a NOROSI token id', 'INVALID_REQUEST', {}],
+      [
+        'not a mintable id',
+        '0x' + 'ff'.repeat(16),
+        'parentId must be a NOROSI token id',
+        'INVALID_REQUEST',
+        {},
+      ],
+    ])(
+      'rejects an NFT parent that is %s before any lookup',
+      async (_label, parentId, error, code, from) => {
+        const res = await POST(request({ ...VALID_BODY, ...from, parentId, parentType: 'nft' }));
+
+        expect(res.status).toBe(400);
+        expect(await readJson(res)).toEqual({ error, code, requestId: REQUEST_ID });
+        expect(mockFindIdempotentSignal).not.toHaveBeenCalled();
+        expect(mockCreateSignalIdempotently).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('canonicalizes object property order but changes the hash when payload content changes', async () => {
     const first = { latitude: 35.6789, longitude: 139.7654, message: 'hello' };
     const reordered = { message: 'hello', longitude: 139.7654, latitude: 35.6789 };
@@ -267,6 +331,7 @@ describe('POST /api/signals idempotency', () => {
     expect(body).toEqual(
       expect.objectContaining({
         error: errorCode,
+        code: errorCode,
         requestId: REQUEST_ID,
       }),
     );
@@ -292,6 +357,7 @@ describe('POST /api/signals idempotency', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     expect(body).toEqual({
       error: 'Internal server error',
+      code: 'INTERNAL_ERROR',
       requestId: REQUEST_ID,
     });
     expect(consoleError).toHaveBeenCalledWith('[POST /api/signals] Error', {
@@ -325,6 +391,115 @@ describe('POST /api/signals idempotency', () => {
     );
     expect(mockFindIdempotentSignal).not.toHaveBeenCalled();
     expect(mockCreateSignalIdempotently).not.toHaveBeenCalled();
+  });
+
+  // #50 PR9b: the app picks its copy by `code`; `error` keeps the English for API clients.
+  describe('error codes', () => {
+    const SIGNAL_PARENT = {
+      ...VALID_BODY,
+      parentId: 'sig_parent',
+      parentType: 'signal',
+      parentH3r8: 'valid-parent-cell',
+    };
+
+    it.each([
+      ['a blank message', 'EMPTY_MESSAGE', { ...VALID_BODY, message: ' \u200e ' }],
+      ['out-of-range coordinates', 'INVALID_REQUEST', { ...VALID_BODY, latitude: 91 }],
+      ['a 55-character message', 'INVALID_REQUEST', { ...VALID_BODY, message: 'x'.repeat(55) }],
+      ['a non-object body', 'INVALID_REQUEST', [VALID_BODY]],
+      ['a parentId without parentType', 'INVALID_REQUEST', { ...VALID_BODY, parentId: 'sig_1' }],
+      [
+        'an empty parentId',
+        'INVALID_REQUEST',
+        { ...VALID_BODY, parentId: '', parentType: 'signal' },
+      ],
+      [
+        'an unknown parentType',
+        'INVALID_REQUEST',
+        { ...VALID_BODY, parentId: 'sig_1', parentType: 'tree' },
+      ],
+      [
+        'a signal parent without parentH3r8',
+        'INVALID_REQUEST',
+        { ...VALID_BODY, parentId: 'sig_1', parentType: 'signal' },
+      ],
+    ])('400 for %s carries code %s', async (_label, code, body) => {
+      const res = await POST(request(body));
+
+      expect(res.status).toBe(400);
+      expect(await readJson(res)).toEqual({
+        error: expect.any(String),
+        code,
+        requestId: REQUEST_ID,
+      });
+      expect(mockCreateSignalIdempotently).not.toHaveBeenCalled();
+    });
+
+    it('400 INVALID_REQUEST for a body that is not JSON', async () => {
+      const res = await POST(
+        new NextRequest(URL, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-forwarded-for': '127.0.0.1',
+            'Idempotency-Key': KEY,
+          },
+          body: '{',
+        }),
+      );
+
+      expect(res.status).toBe(400);
+      expect(await readJson(res)).toEqual({
+        error: 'Invalid JSON body',
+        code: 'INVALID_REQUEST',
+        requestId: REQUEST_ID,
+      });
+    });
+
+    it('404 PARENT_NOT_FOUND when the signal parent is gone', async () => {
+      mockGetSignal.mockResolvedValueOnce(null);
+
+      const res = await POST(request(SIGNAL_PARENT));
+
+      expect(res.status).toBe(404);
+      expect(await readJson(res)).toEqual({
+        error: 'Parent signal not found or expired',
+        code: 'PARENT_NOT_FOUND',
+        requestId: REQUEST_ID,
+      });
+    });
+
+    it('404 PARENT_NOT_FOUND when the parent expires during the write', async () => {
+      mockGetSignal.mockResolvedValueOnce({ ...SIGNAL, signalId: 'sig_parent' });
+      mockCreateSignalIdempotently.mockRejectedValueOnce(
+        new mockedSignalStore.ExpiredParentError(),
+      );
+
+      const res = await POST(request(SIGNAL_PARENT));
+
+      expect(res.status).toBe(404);
+      expect(await readJson(res)).toMatchObject({ code: 'PARENT_NOT_FOUND' });
+    });
+
+    it('400 PARENT_TOO_FAR when the signal parent is beyond the relay cap', async () => {
+      // 48.8566°, 2.3522° (Paris) — far beyond the cap from VALID_BODY's Tokyo spot.
+      mockGetSignal.mockResolvedValueOnce({
+        ...SIGNAL,
+        signalId: 'sig_parent',
+        latitude: 48_856_600,
+        longitude: 2_352_200,
+      });
+
+      const res = await POST(request(SIGNAL_PARENT));
+
+      expect(res.status).toBe(400);
+      expect(await readJson(res)).toEqual({
+        error: 'Parent signal is too far away',
+        code: 'PARENT_TOO_FAR',
+        requestId: REQUEST_ID,
+      });
+      expect(mockCreateSignalIdempotently).not.toHaveBeenCalled();
+    });
   });
 });
 

@@ -17,14 +17,21 @@ export interface SecureErrorResponse {
 }
 
 export class SecureErrorHandler {
-  static handleError(error: Error, req: NextRequest): NextResponse {
-    const requestId = crypto.randomUUID();
+  /**
+   * @param requestId - The route-entry request ID (PR1B-2b). REQUIRED: one
+   *   UUID must span body / header / logs / EMF for the whole request, so an
+   *   incident ID a user quotes from a 5xx is actually findable in
+   *   CloudWatch. Minting a second UUID here (the old behavior) broke that
+   *   correlation.
+   */
+  static handleError(error: Error, req: NextRequest, requestId: string): NextResponse {
+    const resolvedRequestId = requestId;
     const timestamp = new Date().toISOString();
 
     // Log sanitized error information - avoid exposing sensitive data
     const sanitizedUrl = new URL(req.url).pathname;
     console.error('API Error:', {
-      requestId,
+      requestId: resolvedRequestId,
       timestamp,
       error: error.message,
       // Only log stack trace in development
@@ -43,7 +50,7 @@ export class SecureErrorHandler {
             error: ErrorCode.CONFIGURATION_ERROR,
             message: 'External service authentication failed',
             timestamp,
-            requestId,
+            requestId: resolvedRequestId,
           };
           break;
         case 404:
@@ -51,7 +58,7 @@ export class SecureErrorHandler {
             error: ErrorCode.VALIDATION_FAILED,
             message: 'Invalid location coordinates',
             timestamp,
-            requestId,
+            requestId: resolvedRequestId,
           };
           break;
         default:
@@ -59,7 +66,7 @@ export class SecureErrorHandler {
             error: ErrorCode.SERVICE_UNAVAILABLE,
             message: 'Weather service temporarily unavailable',
             timestamp,
-            requestId,
+            requestId: resolvedRequestId,
           };
       }
     } else {
@@ -67,13 +74,17 @@ export class SecureErrorHandler {
         error: ErrorCode.SERVICE_UNAVAILABLE,
         message: 'Service temporarily unavailable',
         timestamp,
-        requestId,
+        requestId: resolvedRequestId,
       };
     }
 
-    return NextResponse.json(publicError, {
+    const response = NextResponse.json(publicError, {
       status: this.getPublicStatusCode(error),
     });
+    // PR1B-2b: the header mirrors the body so the client can still recover a
+    // searchable ID when the 5xx body is truncated/unreadable.
+    response.headers.set('X-Request-Id', resolvedRequestId);
+    return response;
   }
 
   private static getPublicStatusCode(error: Error): number {

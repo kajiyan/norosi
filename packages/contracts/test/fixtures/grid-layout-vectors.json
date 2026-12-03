@@ -1,0 +1,125 @@
+{
+  "_comment": "What ends up in which cell of the 9x6 manuscript grid. `cells` lists the cells in reading order, with the middle dot for an empty cell and trailing empty cells trimmed; a modifier (VS15/VS16, skin tone) is written with the character whose cell it shares, or alone when that cell is otherwise empty. ONE table for both sides: the on-chain image (packages/contracts/test/Renderer.test.ts) and the app's manuscript paper (packages/frontend/src/lib/__tests__/genkouyoushiOnchainParity.test.ts). Only messages that fit the grid belong here: the app clamps its input before minting.",
+  "vectors": [
+    {
+      "label": "plain text",
+      "message": "\u3042\u3044\u3046\u3048",
+      "cells": "\u3042\u3044\u3046\u3048"
+    },
+    {
+      "label": "a line break starts the next row",
+      "message": "\u3042\u3044\n\u3046\u3048",
+      "cells": "\u3042\u3044\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u3046\u3048"
+    },
+    {
+      "label": "the Amoy example",
+      "message": "\u3057\u308a\u3068\u308a\uff01\n\u308a\u3093\u3054",
+      "cells": "\u3057\u308a\u3068\u308a\uff01\u00b7\u00b7\u00b7\u00b7\u308a\u3093\u3054"
+    },
+    {
+      "label": "a break at the very start leaves an empty row",
+      "message": "\n\u3042",
+      "cells": "\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u3042"
+    },
+    {
+      "label": "a break right after a full row leaves an empty row",
+      "message": "123456789\nabc",
+      "cells": "123456789\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7abc"
+    },
+    {
+      "label": "two breaks",
+      "message": "\u3042\n\n\u3044",
+      "cells": "\u3042\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u3044"
+    },
+    {
+      "label": "a single space is one blank cell",
+      "message": "\u3042 \u3044",
+      "cells": "\u3042\u00b7\u3044"
+    },
+    {
+      "label": "repeated spaces are not collapsed",
+      "message": "\u3042  \u3044",
+      "cells": "\u3042\u00b7\u00b7\u3044"
+    },
+    {
+      "label": "a leading space is not dropped",
+      "message": " \u3042\u3044",
+      "cells": "\u00b7\u3042\u3044"
+    },
+    {
+      "label": "a tab is one blank cell",
+      "message": "a\tb",
+      "cells": "a\u00b7b"
+    },
+    {
+      "label": "CRLF is one break",
+      "message": "a\r\nb",
+      "cells": "a\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7b"
+    },
+    {
+      "label": "a lone CR is one break",
+      "message": "a\rb",
+      "cells": "a\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7b"
+    },
+    {
+      "label": "CR, then CRLF: two breaks",
+      "message": "a\r\r\nb",
+      "cells": "a\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7b"
+    },
+    {
+      "label": "an emoji outside the BMP takes one cell",
+      "message": "\ud83d\ude00a\n\ud83c\udf05b",
+      "cells": "\ud83d\ude00a\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\ud83c\udf05b"
+    },
+    {
+      "label": "VS16 shares the cell of the character before it",
+      "message": "\u2764\ufe0fAB",
+      "cells": "\u2764\ufe0fAB"
+    },
+    {
+      "label": "a skin tone shares the cell of the emoji before it",
+      "message": "\ud83d\udc4d\ud83c\udffdAB",
+      "cells": "\ud83d\udc4d\ud83c\udffdAB"
+    },
+    {
+      "label": "a ZWJ sequence stays one code point per cell",
+      "message": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67A",
+      "cells": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67A"
+    },
+    {
+      "label": "nine emoji with VS16 fill exactly one row",
+      "message": "\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0fx",
+      "cells": "\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0f\u2764\ufe0fx"
+    },
+    {
+      "label": "VS16 after a space sits in the space's cell (nothing to see)",
+      "message": "a \ufe0fb",
+      "cells": "a\ufe0fb"
+    },
+    {
+      "label": "a skin tone after a space is drawn in the space's cell",
+      "message": "12345678 \ud83c\udffdx",
+      "cells": "12345678\ud83c\udffdx"
+    },
+    {
+      "label": "VS16 at the start of a row is a cell of its own",
+      "message": "a\n\ufe0fb",
+      "cells": "a\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\u00b7\ufe0fb"
+    },
+    {
+      "label": "a full grid",
+      "message": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042",
+      "cells": "\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042\u3042"
+    },
+    {
+      "label": "a full-width space (U+3000) is a character: it takes a cell, drawn blank",
+      "message": "\u3042\u3000\u3044\u3000\u3000\u3046",
+      "cells": "\u3042\u3000\u3044\u3000\u3000\u3046"
+    },
+    {
+      "label": "a no-break space (U+00A0) is a character too, unlike the ASCII space",
+      "message": "a\u00a0b c",
+      "cells": "a\u00a0b·c"
+    }
+  ]
+}

@@ -32,6 +32,11 @@ export interface HistoryGridWithCanvasProps {
   showNorosi?: boolean;
   /** グリッドの高さ */
   height?: string | number;
+  /**
+   * 最下段の行の下に空ける余白（CSS 長さ）。グリッドを浮いた Bar の下まで伸ばしつつ、
+   * 最下段（Gen 0）を Bar の上に止めるために使う。
+   */
+  bottomInset?: string;
   /** Canvas の線の太さ */
   lineWidth?: number;
   /** Canvas のグロー効果の強さ（0で無効） */
@@ -57,6 +62,7 @@ const HistoryGridWithCanvasComponent: React.FC<HistoryGridWithCanvasProps> = ({
   showCanvas = true,
   showNorosi = false,
   height,
+  bottomInset,
   lineWidth = 8,
   glowIntensity = 20,
   norosiStrokeWidth,
@@ -70,6 +76,9 @@ const HistoryGridWithCanvasComponent: React.FC<HistoryGridWithCanvasProps> = ({
   // CSS calc() 式が解決された後の実際のピクセル値を取得
   const containerRef = useRef<HTMLDivElement>(null);
   const { height: measuredContainerHeight } = useResizeObserver(containerRef);
+  // bottomInset の実寸（px）。Norosi2D に同じ高さの帯を足して行と揃えるために測る
+  const insetRef = useRef<HTMLDivElement>(null);
+  const { height: insetPx } = useResizeObserver(insetRef);
 
   // 行要素への ref を Map で管理（React 公式ドキュメントのパターン）
   const rowRefsRef = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -183,6 +192,32 @@ const HistoryGridWithCanvasComponent: React.FC<HistoryGridWithCanvasProps> = ({
     return [...colors].reverse();
   }, [alignedGenerations, referenceChain]);
 
+  // bottomInset はスクロール内容の最下部にある「行ではない」ブロック。Norosi2D の
+  // パンはスクロール量に比例するので、同じ高さの帯（Gen 0 と同じ色・波）を最下部に
+  // 足して、帯と行の位置を揃える
+  const norosiBands = useMemo(() => {
+    if (!bottomInset || insetPx <= 0 || containerHeightPx <= 0 || gradientColors.length === 0) {
+      return { gradientColors, groupHeightRatio, mainWaveCounts, parentWaveCounts };
+    }
+    return {
+      gradientColors: [gradientColors[0], ...gradientColors],
+      groupHeightRatio: [
+        insetPx / containerHeightPx,
+        ...gradientColors.map(() => groupHeightRatio),
+      ],
+      mainWaveCounts: mainWaveCounts && [mainWaveCounts[0] ?? 0, ...mainWaveCounts],
+      parentWaveCounts: parentWaveCounts && [0, ...parentWaveCounts],
+    };
+  }, [
+    bottomInset,
+    insetPx,
+    containerHeightPx,
+    gradientColors,
+    groupHeightRatio,
+    mainWaveCounts,
+    parentWaveCounts,
+  ]);
+
   // ターゲット世代を計算（initialTreeIndex に該当するトークンの世代）
   const targetGeneration = useMemo(() => {
     if (!initialTreeIndex || alignedGenerations.length === 0) return null;
@@ -236,16 +271,16 @@ const HistoryGridWithCanvasComponent: React.FC<HistoryGridWithCanvasProps> = ({
       {/* Norosi2D 背景アニメーション（最背面） */}
       {showNorosi && (
         <Norosi2D
-          gradientColors={gradientColors}
-          groupHeightRatio={groupHeightRatio}
+          gradientColors={norosiBands.gradientColors}
+          groupHeightRatio={norosiBands.groupHeightRatio}
           scrollTargetSelector=".history-grid"
           containerized={true}
           className="history-norosi2d"
           strokeWidth={norosiStrokeWidth}
           linesCount={norosiLinesCount}
           lineSpread={norosiLineSpread}
-          groupWaveCounts={mainWaveCounts}
-          groupParentWaveCounts={parentWaveCounts}
+          groupWaveCounts={norosiBands.mainWaveCounts}
+          groupParentWaveCounts={norosiBands.parentWaveCounts}
         />
       )}
 
@@ -261,6 +296,15 @@ const HistoryGridWithCanvasComponent: React.FC<HistoryGridWithCanvasProps> = ({
 
         {/* グリッド本体 */}
         <div className="history-grid">
+          {/* column-reverse の先頭 = 最下部。最下段の行を Bar の上に止める余白 */}
+          {bottomInset && (
+            <div
+              ref={insetRef}
+              className="history-grid__inset"
+              style={{ height: bottomInset }}
+              aria-hidden="true"
+            />
+          )}
           {/* 行を描画（column-reverse により generation 大が下に表示） */}
           {rowsData.map(({ generation, items, initialSlideIndex }) => (
             <HistoryRow

@@ -1,3 +1,4 @@
+import { useTranslations } from 'next-intl';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '@/components/ui/Toast';
 import { logger } from '@/lib/logger';
@@ -109,9 +110,6 @@ function getProviderErrorMessage(err: unknown): string {
   return '';
 }
 
-const MANUAL_FALLBACK =
-  'Could not add the NFT to MetaMask. You can import it manually with the contract address and token ID below.';
-
 export interface UseMetaMaskNftImportResult {
   /**
    * False on SSR / first render; true only after a desktop (non-mobile,
@@ -133,6 +131,7 @@ export function useMetaMaskNftImport(
   reference: ActiveNftReference | null,
 ): UseMetaMaskNftImportResult {
   const { addToast } = useToast();
+  const t = useTranslations('Item.metaMask');
   const [providerDetail, setProviderDetail] = useState<Eip6963ProviderDetail | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const isAddingRef = useRef(false);
@@ -215,7 +214,7 @@ export function useMetaMaskNftImport(
       const currentChainId = parseHexChainId(rawChainId);
       if (currentChainId === null) {
         logger.warn('METAMASK_IMPORT', operation, { malformedChainId: true });
-        addToast({ type: 'error', message: MANUAL_FALLBACK });
+        addToast({ type: 'error', message: t('manualFallback') });
         return;
       }
 
@@ -236,7 +235,7 @@ export function useMetaMaskNftImport(
         if (parseHexChainId(rawRecheck) !== ref.chainId) {
           addToast({
             type: 'warning',
-            message: `The network switch has not completed. Make sure MetaMask is on ${ref.chainLabel}, then try again.`,
+            message: t('switchIncomplete', { chain: ref.chainLabel }),
           });
           return;
         }
@@ -253,7 +252,7 @@ export function useMetaMaskNftImport(
       });
       if (!alive()) return;
       if (result === true) {
-        addToast({ type: 'success', message: 'NFT added to MetaMask.' });
+        addToast({ type: 'success', message: t('added') });
       }
       // `false` means MetaMask's UI resolved without adding — treat as a quiet
       // decline, never as success.
@@ -263,35 +262,25 @@ export function useMetaMaskNftImport(
       if (code === 4001) return; // user declined the popup — silent
 
       if (operation === 'switchChain' && code === 4902) {
-        addToast({
-          type: 'warning',
-          message: `Add the ${ref.chainLabel} network to MetaMask first, then try again.`,
-        });
+        addToast({ type: 'warning', message: t('addNetwork', { chain: ref.chainLabel }) });
         return;
       }
       if (operation === 'switchChain' && code === -32002) {
         // Pending-request semantics on the switch path only; on watchAsset,
         // -32002 means "unable to verify ownership" instead (per MetaMask docs).
-        addToast({
-          type: 'info',
-          message: 'MetaMask is already showing a request — open the extension to continue.',
-        });
+        addToast({ type: 'info', message: t('requestPending') });
         return;
       }
       if (operation === 'watchAsset' && code === -32000) {
         if (getProviderErrorMessage(err).toLowerCase().includes('not owned')) {
-          addToast({
-            type: 'warning',
-            message:
-              'MetaMask can only import NFTs owned by its selected account. Switch accounts in MetaMask and try again.',
-          });
+          addToast({ type: 'warning', message: t('notOwned') });
           return;
         }
       }
       if (operation === 'watchAsset' && code === -32002) {
         addToast({
           type: 'warning',
-          message: `MetaMask could not verify ownership. Check that it is on ${ref.chainLabel} and try again.`,
+          message: t('ownershipUnverified', { chain: ref.chainLabel }),
         });
         return;
       }
@@ -299,7 +288,7 @@ export function useMetaMaskNftImport(
       // 4100 / 4200 / -32602 / anything else: point at the copy rows below.
       // Log only the operation + code — never the raw error, provider, or ids.
       logger.warn('METAMASK_IMPORT', operation, { code });
-      addToast({ type: 'error', message: MANUAL_FALLBACK });
+      addToast({ type: 'error', message: t('manualFallback') });
     } finally {
       // Only the run that still OWNS the flight clears it (epoch acts as the
       // run token): a reference swap already released the flight synchronously
@@ -311,7 +300,7 @@ export function useMetaMaskNftImport(
         if (mountedRef.current) setIsAdding(false);
       }
     }
-  }, [providerDetail, reference, addToast]);
+  }, [providerDetail, reference, addToast, t]);
 
   return {
     isAvailable: providerDetail !== null && reference !== null,

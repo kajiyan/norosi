@@ -27,30 +27,7 @@ export interface GpsPosition {
   source?: 'auto' | 'manual';
 }
 
-export interface DeviceOrientation {
-  alpha: number | null;
-  beta: number | null;
-  gamma: number | null;
-  timestamp: number;
-}
-
 export type ViewMode = 'map' | 'ar';
-export type CardinalDirection = 'north' | 'south' | 'east' | 'west';
-
-export interface DirectionalObject {
-  direction: CardinalDirection;
-  position: [number, number, number];
-  distance: number;
-  visible: boolean;
-  color: string;
-  name: string;
-}
-
-export interface ArObjectState {
-  directionalObjects: DirectionalObject[];
-  objectsVisible: boolean;
-  displayDistance: number;
-}
 
 export interface MapViewport {
   longitude: number;
@@ -60,7 +37,6 @@ export interface MapViewport {
 
 export interface SensorState {
   gpsPosition: GpsPosition | null;
-  deviceOrientation: DeviceOrientation | null;
   gpsError: string | null;
   /**
    * Structured counterpart of `gpsError`. Owned EXCLUSIVELY by the
@@ -77,81 +53,26 @@ export interface SensorState {
    * submission with stale coordinates).
    */
   locationFetchStatus: 'idle' | 'pending' | 'succeeded' | 'failed';
-  orientationError: string | null;
-  isGpsActive: boolean;
-  isOrientationActive: boolean;
   isFetchingLocation: boolean;
   viewMode: ViewMode;
-  arObjects: ArObjectState;
   /** Flag to request map centering animation (set by dialog, cleared by map) */
   shouldCenterMap: boolean;
   /** Last known MapComponent viewport for restoration on remount */
   lastMapViewport: MapViewport | null;
   /** Whether AR permissions were denied (GPS, camera, or orientation) */
   arPermissionDenied: boolean;
-  /**
-   * Whether iOS DeviceOrientation permission has been granted (via
-   * ViewToggle's preflight). Symmetric to `arPermissionDenied`. Surfaced so
-   * `DeviceOrientationControls` can skip its `click`/`touchend` wait when the
-   * grant already happened at toggle time. Non-iOS browsers leave this
-   * `false` and rely on the legacy fallback path.
-   */
-  arPermissionGranted: boolean;
 }
 
 const initialState: SensorState = {
   gpsPosition: null,
-  deviceOrientation: null,
   gpsError: null,
   gpsErrorKind: null,
   locationFetchStatus: 'idle',
-  orientationError: null,
-  isGpsActive: false,
-  isOrientationActive: false,
   isFetchingLocation: false,
   viewMode: 'map',
   shouldCenterMap: false,
   lastMapViewport: null,
   arPermissionDenied: false,
-  arPermissionGranted: false,
-  arObjects: {
-    directionalObjects: [
-      {
-        direction: 'north',
-        position: [0, 0, 0],
-        distance: 50,
-        visible: true,
-        color: '#ff6b6b',
-        name: 'North',
-      },
-      {
-        direction: 'south',
-        position: [0, 0, 0],
-        distance: 50,
-        visible: true,
-        color: '#ffd93d',
-        name: 'South',
-      },
-      {
-        direction: 'east',
-        position: [0, 0, 0],
-        distance: 50,
-        visible: true,
-        color: '#6bcf7f',
-        name: 'East',
-      },
-      {
-        direction: 'west',
-        position: [0, 0, 0],
-        distance: 50,
-        visible: true,
-        color: '#6b9cff',
-        name: 'West',
-      },
-    ],
-    objectsVisible: true,
-    displayDistance: 50,
-  },
 };
 
 // Development fallback location (Tokyo Station)
@@ -309,27 +230,8 @@ const sensorSlice = createSlice({
       // Preserve last known gpsPosition on transient errors (timeout, unavailable)
       // so that mint button and map remain functional with stale-but-valid data.
     },
-    setGpsActive: (state, action: PayloadAction<boolean>) => {
-      state.isGpsActive = action.payload;
-    },
-
-    updateDeviceOrientation: (state, action: PayloadAction<DeviceOrientation>) => {
-      state.deviceOrientation = action.payload;
-      state.orientationError = null;
-    },
-    setOrientationError: (state, action: PayloadAction<string | null>) => {
-      state.orientationError = action.payload;
-    },
-    setOrientationActive: (state, action: PayloadAction<boolean>) => {
-      state.isOrientationActive = action.payload;
-    },
-
     setViewMode: (state, action: PayloadAction<ViewMode>) => {
       state.viewMode = action.payload;
-    },
-
-    updateDirectionalObjectPositions: (state, action: PayloadAction<DirectionalObject[]>) => {
-      state.arObjects.directionalObjects = action.payload;
     },
 
     /** Request map to center on current GPS position */
@@ -350,15 +252,6 @@ const sensorSlice = createSlice({
     /** Mark AR as denied due to permission rejection */
     setArPermissionDenied: (state, action: PayloadAction<boolean>) => {
       state.arPermissionDenied = action.payload;
-    },
-
-    /**
-     * Mark iOS motion permission as granted (set by ViewToggle's preflight).
-     * Consumed by `DeviceOrientationControls` to skip the `click`/`touchend`
-     * gate. See plan: `fix/ios-device-orientation-permission-handoff`.
-     */
-    setArPermissionGranted: (state, action: PayloadAction<boolean>) => {
-      state.arPermissionGranted = action.payload;
     },
   },
   extraReducers: (builder) => {
@@ -401,60 +294,20 @@ const sensorSlice = createSlice({
 export const {
   updateGpsPosition,
   setGpsError,
-  setGpsActive,
-  updateDeviceOrientation,
-  setOrientationError,
-  setOrientationActive,
   setViewMode,
-  updateDirectionalObjectPositions,
   requestMapCenter,
   clearMapCenterRequest,
   setLastMapViewport,
   setArPermissionDenied,
-  setArPermissionGranted,
 } = sensorSlice.actions;
 
 export const selectGpsPosition = (state: RootState): GpsPosition | null =>
   state.sensor?.gpsPosition ?? null;
 
-export const selectDeviceOrientation = (state: RootState): DeviceOrientation | null =>
-  state.sensor?.deviceOrientation ?? null;
-
 export const selectViewMode = (state: RootState): ViewMode => state.sensor?.viewMode ?? 'map';
-
-export const selectSensorErrors = createSelector(
-  [
-    (state: RootState) => state.sensor?.gpsError ?? null,
-    (state: RootState) => state.sensor?.orientationError ?? null,
-  ],
-  (gps, orientation) => ({ gps, orientation }),
-);
-
-export const selectSensorStatus = createSelector(
-  [
-    (state: RootState) => Boolean(state.sensor?.isGpsActive),
-    (state: RootState) => Boolean(state.sensor?.isOrientationActive),
-  ],
-  (isGpsActive, isOrientationActive) => ({ isGpsActive, isOrientationActive }),
-);
-
-export const selectArObjectsState = createSelector(
-  [
-    (state: RootState) => state.sensor?.arObjects.directionalObjects ?? [],
-    (state: RootState) => state.sensor?.arObjects.objectsVisible ?? false,
-    (state: RootState) => state.sensor?.arObjects.displayDistance ?? 50,
-  ],
-  (directionalObjects, objectsVisible, displayDistance) => ({
-    directionalObjects,
-    objectsVisible,
-    displayDistance,
-  }),
-);
 
 export const selectIsFetchingLocation = (state: RootState): boolean =>
   state.sensor?.isFetchingLocation ?? false;
-
-export const selectGpsError = (state: RootState): string | null => state.sensor?.gpsError ?? null;
 
 export const selectGpsErrorKind = (state: RootState): GpsErrorKind | null =>
   state.sensor?.gpsErrorKind ?? null;
@@ -513,9 +366,5 @@ export const selectLastMapZoom = createSelector(
 
 export const selectArPermissionDenied = (state: RootState): boolean =>
   state.sensor?.arPermissionDenied ?? false;
-
-/** True when iOS motion permission was granted via ViewToggle's preflight. */
-export const selectArPermissionGranted = (state: RootState): boolean =>
-  state.sensor?.arPermissionGranted ?? false;
 
 export default sensorSlice.reducer;

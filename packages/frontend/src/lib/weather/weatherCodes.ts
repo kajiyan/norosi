@@ -8,12 +8,11 @@
  * - `WmoCode`   — a raw value received at the Open-Meteo response boundary, produced
  *   only via {@link toWmoCode}, which enforces "safe integer" (nothing more). The
  *   documented Open-Meteo set is 0..99 sparse, but any unmapped safe integer is
- *   accepted and falls back to Cloudy in {@link mapWmoToConditionId}.
+ *   accepted and falls back to Partly Cloudy (2) in {@link mapWmoToConditionId}.
  * - `WeatherColorIndex` (0..12) — the internal weather-condition id used on-chain
  *   and in the UI (reused from `@/config/gpsConfig`; the mapper never emits 13).
  * - `MintColorIndex` (0..13) — the value space actually signed / returned: a
- *   `WeatherColorIndex` plus the `13` static-NFT sentinel (seasonal fallback and
- *   experiment condition B). See Fumi.sol (`colorIndex == 13` → static SVG).
+ *   `WeatherColorIndex` plus `13`, "no weather recorded" (`FALLBACK_COLOR_INDEX` in `@/lib/weatherTokens`).
  *
  * The brand on `WmoCode` prevents feeding an internal id back into the mapper
  * (which would silently re-map, e.g. internal `5` → WMO `5` → unknown → 2). Raw
@@ -26,18 +25,22 @@ declare const wmoCodeBrand: unique symbol;
 /** A safe integer from the Open-Meteo boundary. Construct only via {@link toWmoCode}. */
 export type WmoCode = number & { readonly [wmoCodeBrand]: true };
 
-/** Value space of a signed / returned colorIndex: weather condition 0..12 or the 13 static sentinel. */
+/** Value space of a signed / returned colorIndex: weather condition 0..12, or 13 = no weather recorded. */
 export type MintColorIndex = WeatherColorIndex | 13;
 
-/** Safe residual for unknown WMO codes and out-of-range values (Cloudy). Matches the seasonal transitional default. */
-const DEFAULT_CONDITION: WeatherColorIndex = 2;
+/**
+ * Safe residual for unknown WMO codes and out-of-range values (Partly Cloudy). The client's observer
+ * range uses it too when weather is unknown (`calculateObserverVisibility`), so both sides
+ * assume the same sky.
+ */
+export const DEFAULT_CONDITION: WeatherColorIndex = 2;
 
 /**
  * Complete Open-Meteo `weather_code` set → weather condition id (0..12).
  *
  * `Readonly<Partial<Record<number, WeatherColorIndex>>>` on the LHS is deliberate:
  * `as const satisfies` constrains every VALUE to 0..12 (it does NOT assert the key
- * set is exactly the official 28 codes, nor forbid extra keys — unlisted/unknown
+ * set is exactly the official 29 codes, nor forbid extra keys — unlisted/unknown
  * codes simply fall through to the default), while the `Partial<Record<number, …>>`
  * annotation restores a `number` index signature so `TABLE[rawWmo]` is
  * `WeatherColorIndex | undefined` (avoids TS7053 and models the missing-key case).
@@ -72,8 +75,14 @@ const WMO_TO_CONDITION: Readonly<Partial<Record<number, WeatherColorIndex>>> = O
   82: 8,
   // Thunderstorm
   95: 9,
-  // Thunderstorm with hail
+  // Heavy thunderstorm (#423). WMO defines 96/99 as "with hail", but Open-Meteo reports them
+  // with hail only from models that forecast hail (DWD ICON, UKMO). Models that derive the code
+  // themselves return 96 for a strong thunderstorm (WeatherCode.swift `thunderstormStrong`), and
+  // the docs now list 97 "Heavy thunderstorm" for them (not in the source yet as of 2026-11):
+  // https://open-meteo.com/en/docs#weather_variable_documentation
+  // Without 97 here it would be signed as Partly Cloudy.
   96: 10,
+  97: 10,
   99: 10,
   // Snow / snow showers
   71: 11,
@@ -99,7 +108,7 @@ export function toWmoCode(v: unknown): WmoCode {
   return v as WmoCode;
 }
 
-/** Map a raw {@link WmoCode} to a weather condition id (0..12). Unknown codes → Cloudy (2). */
+/** Map a raw {@link WmoCode} to a weather condition id (0..12). Unknown codes → Partly Cloudy (2). */
 export function mapWmoToConditionId(raw: WmoCode): WeatherColorIndex {
   return WMO_TO_CONDITION[raw] ?? DEFAULT_CONDITION;
 }
@@ -111,7 +120,7 @@ export function isMintColorIndex(v: unknown): v is MintColorIndex {
 
 /**
  * Coerce an untyped value into a {@link MintColorIndex}, dropping anything out of
- * range to the safe residual (Cloudy). Named `coerce…` to signal it silently
+ * range to the safe residual (Partly Cloudy). Named `coerce…` to signal it silently
  * replaces invalid input — callers log the coercion.
  */
 export function coerceMintColorIndex(v: unknown): MintColorIndex {

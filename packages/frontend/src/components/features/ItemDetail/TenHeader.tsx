@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState, useMemo } from 'react';
+import React, { useRef, useMemo } from 'react';
+import { useOnScreen } from '@/hooks/useOnScreen';
 import { cn } from '@/lib/cn';
 import { generateKumoGroups, CloudLayerConfig } from './kumoGenerator';
 import { KumoCloud } from './KumoCloud';
@@ -9,10 +10,6 @@ import './TenHeader.css';
 interface TenHeaderProps {
   className?: string;
 }
-
-// Animation visibility constants (matches TokenMessageBar pattern)
-const VISIBILITY_ARM_DELAY_MS = 300;
-const VISIBILITY_THRESHOLD = [0, 0.01];
 
 // SVG viewBox dimensions
 // 2560px covers most desktop monitors (MacBook Pro, iMac, standard 1440p/4K)
@@ -47,7 +44,8 @@ const CLOUD_LAYERS: CloudLayerConfig[] = [{ seed: 42857, count: 10, speed: 80, y
  */
 export const TenHeader: React.FC<TenHeaderProps> = ({ className }) => {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [isPaused, setIsPaused] = useState(false);
+  // Clouds stop drifting while the header is off screen
+  const isPaused = !useOnScreen(rootRef);
 
   // Generate cloud groups for each layer (memoized)
   const cloudLayers = useMemo(() => {
@@ -55,39 +53,6 @@ export const TenHeader: React.FC<TenHeaderProps> = ({ className }) => {
       ...layer,
       groups: generateKumoGroups(layer.seed, layer.count, TRACK_WIDTH, TRACK_HEIGHT),
     }));
-  }, []);
-
-  // IntersectionObserver for visibility-based animation pause
-  // Matches pattern from TokenMessageBar.tsx and WaveSVG
-  useEffect(() => {
-    const rootEl = rootRef.current;
-    if (!rootEl || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-
-    // Arm delay prevents pause on initial mount
-    let armed = false;
-    const armTimer = window.setTimeout(() => {
-      armed = true;
-    }, VISIBILITY_ARM_DELAY_MS);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        const isIntersecting = entry.isIntersecting && entry.intersectionRatio > 0;
-        // Only pause after armed (prevents flash on mount)
-        setIsPaused(armed && !isIntersecting);
-      },
-      { threshold: VISIBILITY_THRESHOLD as unknown as number[] },
-    );
-
-    observer.observe(rootEl);
-
-    return () => {
-      clearTimeout(armTimer);
-      observer.disconnect();
-    };
   }, []);
 
   return (

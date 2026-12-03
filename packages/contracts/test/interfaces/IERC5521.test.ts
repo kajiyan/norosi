@@ -1,32 +1,35 @@
 import { expect } from 'chai';
-import { ethers } from 'hardhat';
+import { ethers, artifacts } from 'hardhat';
 
+/**
+ * contracts/interfaces/IERC5521.sol must stay identical to the ERC-5521 specification's
+ * `IERC_5521` — its ERC-165 id is what GeoRelationalNFT advertises.
+ */
 describe('IERC5521 Interface', () => {
-  it('should have correct interface ID', async () => {
-    // This will test that the interface compiles and has the expected structure
-    // We'll implement a mock contract that implements IERC5521 for testing
+  const SPEC_FUNCTIONS = [
+    'setNode(uint256,address[],uint256[][])',
+    'referringOf(address,uint256)',
+    'referredOf(address,uint256)',
+    'createdTimestampOf(address,uint256)',
+    'supportsInterface(bytes4)',
+  ];
+  const SPEC_EVENT = 'UpdateNode(uint256,address,address[],uint256[][],address[],uint256[][])';
+
+  it('declares exactly the specification’s functions and event', async () => {
+    const { abi } = await artifacts.readArtifact('IERC5521');
+    const iface = new ethers.Interface(abi);
+    const functions = iface.fragments
+      .filter((f) => f.type === 'function')
+      .map((f) => f.format('sighash'));
+    const events = iface.fragments
+      .filter((f) => f.type === 'event')
+      .map((f) => f.format('sighash'));
+    expect([...functions].sort()).to.deep.equal([...SPEC_FUNCTIONS].sort());
+    expect(events).to.deep.equal([SPEC_EVENT]);
   });
 
-  it('should define all required functions', () => {
-    // Verify function signatures exist
-    const iface = new ethers.Interface([
-      'function setNode(uint256 tokenId, address[] memory addresses, uint256[][] memory tokenIds) external',
-      'function setNodeReferring(address[] memory addresses, uint256 tokenId, uint256[][] memory tokenIds) external',
-      'function setNodeReferred(address[] memory addresses, uint256 tokenId, uint256[][] memory tokenIds) external',
-      'function setNodeReferredExternal(address _address, uint256 tokenId, uint256[][] memory tokenIds) external',
-      'function referringOf(address _address, uint256 tokenId) external view returns (address[], uint256[][])',
-      'function referredOf(address _address, uint256 tokenId) external view returns (address[], uint256[][])',
-      'function createdTimestampOf(address _address, uint256 tokenId) external view returns (uint256)',
-    ]);
-
-    expect(iface.fragments.length).to.equal(7);
-  });
-
-  it('should define UpdateNode event', () => {
-    const iface = new ethers.Interface([
-      'event UpdateNode(uint256 indexed tokenId, address indexed owner, address[] _address_referringList, uint256[][] _tokenIds_referringList, address[] _address_referredList, uint256[][] _tokenIds_referredList)',
-    ]);
-
-    expect(iface.fragments.length).to.equal(1);
+  it('has the specification’s ERC-165 id, 0x74342b55', () => {
+    const id = SPEC_FUNCTIONS.reduce((acc, sig) => acc ^ BigInt(ethers.id(sig).slice(0, 10)), 0n);
+    expect('0x' + id.toString(16).padStart(8, '0')).to.equal('0x74342b55');
   });
 });

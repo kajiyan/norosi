@@ -1,10 +1,10 @@
 import { test, expect, Page, BrowserContext } from '@playwright/test';
 
 /**
- * E2E Tests for GPS Permission Handling (Light flow, `?cond=A`)
+ * E2E Tests for GPS Permission Handling (Light flow)
  *
- * `?cond=A` disables wallet auto-connect, so the bottom-bar centre button and
- * the dialog submit button both read "Light" — the exact flow reported broken
+ * With no wallet connected (Playwright has none), the bottom-bar centre button
+ * and the dialog submit button both read "Light" — the exact flow reported broken
  * on iOS Safari with OS-level location denial (Issue: silent disabled button).
  *
  * Permission simulation:
@@ -58,13 +58,13 @@ const dialogTextarea = (page: Page) => page.locator('.genkouyoushi__textarea');
 const dialogSubmitButton = (page: Page) =>
   page.getByRole('dialog').getByRole('button', { name: 'Light', exact: true });
 
-test.describe('GPS permission — Light flow (?cond=A)', () => {
+test.describe('GPS permission — Light flow', () => {
   test('granted: location status becomes ready and Light enables with text', async ({
     page,
     context,
   }) => {
     await grantGeolocation(context);
-    await page.goto('/?cond=A');
+    await page.goto('/');
     await openLightDialog(page);
 
     // Ready → the same persistent live-region node stays (WCAG ARIA22) but
@@ -86,7 +86,7 @@ test.describe('GPS permission — Light flow (?cond=A)', () => {
   }) => {
     await context.clearPermissions(); // explicit: no geolocation grant → auto-denied
 
-    await page.goto('/?cond=A');
+    await page.goto('/');
     await openLightDialog(page);
 
     const status = page.getByTestId('location-status');
@@ -95,8 +95,9 @@ test.describe('GPS permission — Light flow (?cond=A)', () => {
       await expect(status).toContainText("Location access wasn't granted.", { timeout: 15000 });
       await expect(status).toContainText('If no prompt appears, check:');
       if (test.info().project.name === 'Mobile Safari') {
-        // iPhone UA → iOS Safari guidance (per-site + OS Location Services)
-        await expect(status).toContainText('Page menu > More > Website Settings');
+        // iPhone UA → iOS Safari guidance (per-site + OS Location Services). Safari 27 drops
+        // the More step; the UA's Safari version picks the path.
+        await expect(status).toContainText(/Page menu > (?:More > )?Website Settings/);
         await expect(status).toContainText(
           'Settings > Privacy & Security > Location Services > Safari Websites',
         );
@@ -124,7 +125,7 @@ test.describe('GPS permission — Light flow (?cond=A)', () => {
   }) => {
     await context.clearPermissions();
 
-    await page.goto('/?cond=A');
+    await page.goto('/');
     await waitForBarLightButton(page);
 
     const gpsButton = page.getByRole('button', { name: 'Get current GPS location' });
@@ -178,7 +179,7 @@ test.describe('GPS permission — Light flow (?cond=A)', () => {
     // block child without ml-auto used to sit on the LEFT edge (regression)
     await page.setViewportSize({ width: 568, height: 320 });
 
-    await page.goto('/?cond=A');
+    await page.goto('/');
     await waitForBarLightButton(page);
 
     const gpsButton = page.getByRole('button', { name: 'Get current GPS location' });
@@ -224,7 +225,7 @@ test.describe('GPS permission — Light flow (?cond=A)', () => {
 
     await context.clearPermissions();
 
-    await page.goto('/?cond=A');
+    await page.goto('/');
     await openLightDialog(page);
 
     // Locked while denied: overlay up, paper disabled, nothing typeable

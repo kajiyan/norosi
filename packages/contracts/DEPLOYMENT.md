@@ -2,16 +2,16 @@
 
 ## Prerequisites
 
-| Item                                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Production Owner / Deployer Wallet** | NOROSI Production deployer EOA (separate from dev wallet). On polygon this EOA is the contract `owner` at construction (Ownable(msg.sender)). **Recommended: a Ledger hardware wallet** — set `LEDGER_ACCOUNT` (its public address) so the owner key never enters `.env` (see "Ledger deploy" below). After deployment, keep the key in cold storage or call `transferOwnership` to a Safe multisig — see CLAUDE.md → "Backend signer is NOT the owner".                               |
-| **`INITIAL_AUTHORIZED_SIGNER`**        | Issue #151: backend warm signer wallet's address. Required for `pnpm deploy:polygon`; must be **distinct** from the deployer EOA so owner and signer are physically separated (`check:polygon` enforces this).                                                                                                                                                                                                                                                                         |
-| **`ROYALTY_RECEIVER` / `ROYALTY_BPS`** | Issue #187: ERC-2981 default royalty payout address (a treasury/Safe, **distinct from `owner()` and the signer**) + basis points (default 250 = 2.5%). `ROYALTY_RECEIVER` is required for `pnpm deploy:polygon` (`check:polygon` enforces it).                                                                                                                                                                                                                                         |
-| **`ENFORCEMENT_DECISION`**             | Issue #188: creator-fee enforcement go/no-go (`enforce` \| `no-enforce`). Required for `pnpm deploy:polygon` — `check:polygon` **and** `deploy:polygon` both validate it (env-only, before gas); `enforce` is blocked until the ERC721-C build lands. Recommended: `no-enforce`. See [`CREATOR_FEE_ENFORCEMENT.md`](CREATOR_FEE_ENFORCEMENT.md).                                                                                                                                       |
-| **POL Tokens**                         | Fund per the live gas price — see **§1.1 Deployment gas baseline** below. The 6-contract deploy is ~**13.31M gas**; cost = gas × _effective_ gas price (EIP-1559 base+priority). Guideline **≥ 5 POL** (covers ~375 gwei); the Mainnet launch needed ~4.18 POL at ~314 gwei. The old "1 POL" floor only covered ~75 gwei. `pnpm check:polygon` **and** `pnpm deploy:polygon` now hard-fail when balance is below the live projected cost (or below 5 POL if the fee can't be fetched). |
-| **Alchemy RPC**                        | `POLYGON_RPC_URL` set to Alchemy endpoint (not public `polygon-rpc.com`)                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Etherscan API Key**                  | `ETHERSCAN_API_KEY` set (V2 — works for all chains)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **`.env` configured**                  | Copy `.env.example` to `.env` and fill in mainnet values                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Item                                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Production Owner / Deployer Wallet** | NOROSI Production deployer EOA (separate from dev wallet). On polygon this EOA is the contract `owner` at construction (Ownable(msg.sender)). **Recommended: a Ledger hardware wallet** — set `LEDGER_ACCOUNT` (its public address) so the owner key never enters `.env` (see "Ledger deploy" below). After deployment, keep the key in cold storage or call `transferOwnership` to a Safe multisig — see CLAUDE.md → "Backend signer is NOT the owner".                                                                                                     |
+| **`INITIAL_AUTHORIZED_SIGNER`**        | Issue #151: backend warm signer wallet's address. Required for `pnpm deploy:polygon`; must be **distinct** from the deployer EOA so owner and signer are physically separated (`check:polygon` enforces this).                                                                                                                                                                                                                                                                                                                                               |
+| **`ROYALTY_RECEIVER` / `ROYALTY_BPS`** | Issue #187: ERC-2981 default royalty payout address (a treasury/Safe, **distinct from `owner()` and the signer**) + basis points (default 250 = 2.5%). `ROYALTY_RECEIVER` is required for `pnpm deploy:polygon` (`check:polygon` enforces it).                                                                                                                                                                                                                                                                                                               |
+| **`ENFORCEMENT_DECISION`**             | Issue #188: creator-fee enforcement go/no-go (`enforce` \| `no-enforce`). Required for `pnpm deploy:polygon` — `check:polygon` **and** `deploy:polygon` both validate it (env-only, before gas); `enforce` is blocked until the ERC721-C build lands. Recommended: `no-enforce`. See [`CREATOR_FEE_ENFORCEMENT.md`](CREATOR_FEE_ENFORCEMENT.md).                                                                                                                                                                                                             |
+| **POL Tokens**                         | Fund per the live gas price — see **§1.1 Deployment gas baseline** below. The 6-contract deploy is ~**19.1M gas** (V2 estimate); cost = gas × _effective_ gas price (EIP-1559 base+priority). Guideline **≥ 8 POL** (covers ~415 gwei); the V1 Mainnet launch (13.31M gas) needed ~4.18 POL at ~314 gwei, and V2 would need ~6.0 POL at that price. The old "1 POL" floor only covers ~52 gwei. `pnpm check:polygon` **and** `pnpm deploy:polygon` now hard-fail when balance is below the live projected cost (or below 8 POL if the fee can't be fetched). |
+| **Alchemy RPC**                        | `POLYGON_RPC_URL` set to Alchemy endpoint (not a keyless public RPC). Required: every `--network polygon` command refuses to run when it is unset; `check:polygon` and `deploy:polygon` warn when the URL has no API key (Issue #438)                                                                                                                                                                                                                                                                                                                        |
+| **Etherscan API Key**                  | `ETHERSCAN_API_KEY` set (V2 — works for all chains)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **`.env` configured**                  | Copy `.env.example` to `.env` and fill in mainnet values                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ## 1. Contract Deployment
 
@@ -34,7 +34,7 @@ export ROYALTY_BPS=250
 
 # Step 0c: Export the creator-fee enforcement decision (Issue #188). The
 #   enforce/no-enforce go/no-go MUST be made explicitly at launch — the only
-#   low-cost window (immutable contract, ~457B size headroom). Recommended:
+#   low-cost window (the contract cannot be changed after deploy). Recommended:
 #   no-enforce (vanilla V1). `check:polygon` AND `deploy:polygon` both validate
 #   this env-only and block `enforce` until the ERC721-C build lands. See
 #   CREATOR_FEE_ENFORCEMENT.md.
@@ -46,14 +46,16 @@ export ENFORCEMENT_DECISION=no-enforce
 # fast without spending gas. deploy:polygon (Step 2) re-runs these same guards.
 pnpm check:polygon
 
-# Step 2: Deploy 6 contracts (DateTime, GeoMath, GeoMetadata, NOROSIFont, Fumi, GeoRelationalNFT).
+# Step 2: Deploy 6 contracts (DateTime, GeoMath, NOROSIIcons, Fumi, GeoMetadata, GeoRelationalNFT).
 # deploy.ts reads INITIAL_AUTHORIZED_SIGNER (Step 0) and ROYALTY_RECEIVER/ROYALTY_BPS
-# (Step 0b) and passes them as GeoRelationalNFT constructor args (now 7 total).
+# (Step 0b) and passes them as GeoRelationalNFT constructor args (5 total: GeoMath,
+# renderer = GeoMetadata, authorized signer, royalty receiver, royalty bps).
 pnpm deploy:polygon
 
-# Step 3: Verify all contracts on Polygonscan (7 args for GeoRelationalNFT, read
-# from deployment-polygon-latest.json's `authorizedSigner` + `royaltyReceiver` +
-# `royaltyBps` fields).
+# Step 3: Verify all contracts on Polygonscan (5 args for GeoRelationalNFT, read
+# from deployment-polygon-latest.json: `initialRenderer` + `initialAuthorizedSigner` +
+# `royaltyReceiver` + `royaltyBps`). Only works for a manifest written by this (V2)
+# deploy.ts — the V1 manifests have no `NOROSIIcons` entry.
 pnpm verify:polygon
 ```
 
@@ -61,34 +63,35 @@ Deployment info is saved to `deployments/deployment-polygon-latest.json` (includ
 
 ### 1.1 Deployment gas baseline (Issue #227)
 
-The 6-contract deploy is **~13.31M gas**. The per-contract figures below are the real Polygon Mainnet launch creation receipts (2026-06-08) — the authoritative funding basis. Regenerate locally (no funds/secrets/RPC) with `pnpm --filter @geo-nft/contracts gas:baseline`: it reproduces the five helper contracts to the gas and measures `GeoRelationalNFT` ~26k gas (~0.2% of the total) **lower** in the in-process hardhat EVM than the real Polygon receipt — a measurement quirk on the largest constructor, not a code difference (the deployed bytecode is byte-identical to the live `0xCD33…` contract). Fund off the on-chain figures here, not the slightly lower local total.
+The 6-contract deploy is **~19.1M gas**. These are the **real creation receipts of the V2 Polygon deploy** (2026-11-20, 5.98 POL at ~313 gwei; `scripts/deploy-gas.ts` → `DEPLOY_GAS_ONCHAIN`). V2 (Issue #426) replaced `NOROSIFont` with the larger `NOROSIIcons` and moved the tokenURI assembly into `GeoMetadata`. `GeoRelationalNFT` includes ~2.76M gas for the renderer dry run in its constructor (it renders one blank token so a mis-wired renderer / Fumi / icons set fails the deploy instead of every `tokenURI`). `pnpm --filter @geo-nft/contracts gas:baseline` measures the same suite locally (no funds/secrets/RPC): the five smaller contracts match their receipts to the gas, `GeoRelationalNFT` measures 27,125 gas lower than its receipt (V1: 26,064). (V1's real receipts totalled 13,314,897 gas.) The script soft-flags `DRIFT` if the contracts later change by more than ±500 gas versus the pinned local baseline.
 
 | Contract         |     Deploy gas |
 | ---------------- | -------------: |
 | DateTime         |        208,105 |
-| GeoMath          |        180,712 |
-| GeoMetadata      |      1,443,713 |
-| NOROSIFont       |      1,576,415 |
-| Fumi             |      4,357,735 |
-| GeoRelationalNFT |      5,548,217 |
-| **Total**        | **13,314,897** |
+| GeoMath          |        378,550 |
+| NOROSIIcons      |      3,918,574 |
+| Fumi             |      4,670,342 |
+| GeoMetadata      |      1,808,363 |
+| GeoRelationalNFT |      8,114,512 |
+| **Total**        | **19,098,446** |
 
 **Deploy cost = total gas × _effective_ gas price** (EIP-1559 base + priority):
 
-| Effective gas price | Cost (POL) | Context                                |
-| ------------------- | ---------: | -------------------------------------- |
-| 25 gwei             |      ~0.33 | Polygon minimum priority-fee floor     |
-| 75 gwei             |      ~1.00 | ≈ the old "1 POL" assumption           |
-| 78 gwei             |      ~1.04 | Observed Amoy V4.1 launch (2026-06-05) |
-| 150 gwei            |      ~2.00 | Moderate congestion                    |
-| 314 gwei            |      ~4.18 | Observed Mainnet launch (2026-06-08)   |
-| 500 gwei            |      ~6.66 | High congestion — fund headroom        |
+| Effective gas price | Cost (POL) | Context                                 |
+| ------------------- | ---------: | --------------------------------------- |
+| 25 gwei             |      ~0.48 | Polygon minimum priority-fee floor      |
+| 75 gwei             |      ~1.43 | V1 cost ~1 POL at this price            |
+| 78 gwei             |      ~1.49 | Observed Amoy V4.1 launch (2026-06-05)  |
+| 150 gwei            |      ~2.86 | Moderate congestion                     |
+| 313 gwei            |      ~5.98 | Observed V2 Mainnet deploy (2026-11-20) |
+| 314 gwei            |      ~6.00 | Observed Mainnet launch (2026-06-08)    |
+| 500 gwei            |      ~9.55 | High congestion — fund headroom         |
 
-**Funding guideline: ≥ 5 POL** under normal conditions (covers ~375 gwei). If the live `fast.maxFee` exceeds ~375 gwei, fund **1.5–2× the live projection** or wait for calmer gas — 5 POL does not cover the 500-gwei row. Both `pnpm check:polygon` and `pnpm deploy:polygon` enforce this: they **hard-fail** when the balance is below the live projected cost (or below 5 POL when the fee can't be fetched) and **warn** below 1.5× the projection or below the 5 POL guideline.
+**Funding guideline: ≥ 8 POL** under normal conditions (covers ~415 gwei, including the 314 gwei seen at the V1 launch). If the live `fast.maxFee` exceeds ~415 gwei, fund **1.5–2× the live projection** or wait for calmer gas — 8 POL does not cover the 500-gwei row. Both `pnpm check:polygon` and `pnpm deploy:polygon` enforce this: they **hard-fail** when the balance is below the live projected cost (or below 8 POL when the fee can't be fetched) and **warn** below 1.5× the projection or below the 8 POL guideline. On a testnet (`pnpm check:amoy` / `pnpm deploy:amoy`) the projection is the only rule: the balance must cover total gas × the live fee (about 0.57 POL at Amoy's usual 30 gwei); there is no guideline and no margin warning. If the fee cannot be fetched there, both commands stop — nothing could be checked — and are simply re-run.
 
-> **Check the live price first.** The Polygon Gas Station (`https://gasstation.polygon.technology/v2`) returns `safeLow`/`standard`/`fast`, each with a `maxPriorityFee` **and** a `maxFee`, plus `estimatedBaseFee` (min priority fee 25 gwei — see the [Polygon docs](https://docs.polygon.technology/tools/gas/polygon-gas-station)). Multiply ~13.31M gas by **`fast.maxFee`** (it already includes the base fee) — **not** `maxPriorityFee`, which omits the base fee and understates the cost ~5×.
+> **Check the live price first.** The Polygon Gas Station (`https://gasstation.polygon.technology/v2`) returns `safeLow`/`standard`/`fast`, each with a `maxPriorityFee` **and** a `maxFee`, plus `estimatedBaseFee` (min priority fee 25 gwei — see the [Polygon docs](https://docs.polygon.technology/tools/gas/polygon-gas-station)). Multiply ~19.1M gas by **`fast.maxFee`** (it already includes the base fee) — **not** `maxPriorityFee`, which omits the base fee and understates the cost ~5×.
 
-> **The deploy is not atomic.** It sends 6 separate transactions; if the wallet runs out of POL mid-sequence the already-deployed contracts are **orphaned** (wasted gas, otherwise harmless) and `pnpm deploy:polygon` must be re-run to deploy a fresh full set. Over-fund to avoid this — the balance guard above is the first line of defense (same partial-deploy class hardened in #142/#151).
+> **The deploy is not atomic.** It sends 6 separate transactions; if the wallet runs out of POL mid-sequence the already-deployed contracts are **orphaned** (wasted gas, otherwise harmless) and `pnpm deploy:polygon` must be re-run to deploy a fresh full set. Over-fund to avoid this — the balance guard above is the first line of defense (same partial-deploy class hardened in #142/#151). The sixth contract, `GeoRelationalNFT`, runs the other five in its constructor, so before sending it the script waits until `GeoMetadata` is 5 blocks deep (about 10 seconds; on a real network only): an RPC node one block behind, or a one-block reorg, would otherwise fail that last deploy with `NotAContract` / `InvalidRenderer`.
 
 **After deployment, immediately move the production owner private key OUT of `.env`** into cold storage (hardware wallet), or transfer ownership to a Safe multisig via the **two-step** `Ownable2Step` handoff (Issue #153): the EOA owner sends `transferOwnership(safe)`, then the Safe sends `acceptOwnership()` — ownership only moves after the Safe accepts, so a mistyped address never takes control (the current owner can re-issue `transferOwnership` to the correct address, or cancel with `transferOwnership(address(0))`). Discard the EOA key only after confirming the handoff completed (`owner()` returns the Safe). `renounceOwnership()` is permanently disabled on-chain. Replace the `.env` `PRIVATE_KEY` value with a dev wallet key for local Amoy work. The backend warm signer (`SIGNER_PRIVATE_KEY` in GitHub `production`) is a SEPARATE wallet — see CLAUDE.md → "Backend signer is NOT the owner".
 
@@ -141,7 +144,7 @@ export INITIAL_AUTHORIZED_SIGNER=0x<distinct-warm-signer-address>
 export LEDGER_ACCOUNT=0x<your-ledger-public-address>   # instead of PRIVATE_KEY
 
 pnpm check:polygon     # env/RPC validation — NO device prompt
-pnpm deploy:polygon    # confirm 6 txs on the device (one per contract)
+pnpm deploy:polygon    # confirm 6 txs on the device (one per contract; ~10 s pause before the 6th)
 pnpm verify:polygon
 ```
 

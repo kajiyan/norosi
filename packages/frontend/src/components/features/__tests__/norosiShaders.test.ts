@@ -1,414 +1,312 @@
-import { createNorosiUniforms, toLodValue } from '../norosiShaders';
 import * as THREE from 'three';
+import {
+  applyTunables,
+  createNorosiUniforms,
+  hashString,
+  MAX_WAVES,
+  nextLod,
+  RIBBON_TUNABLES,
+  RIBBON_TUNABLE_KEYS,
+  resolveTunables,
+  ribbonHitboxWidth,
+  ribbonPadding,
+  setWaveParams,
+  singleFragmentShader,
+  singleVertexShader,
+  srgbColor,
+  toLodValue,
+  WAVE_AMP_MAX,
+  WAVE_AMP_MIN,
+  WAVE_FREQ_MAX,
+  WAVE_FREQ_MIN,
+  WAVE_FREQ_SPAN,
+  type NorosiUniformDefaults,
+  type RibbonTunables,
+} from '../norosiShaders';
 
-// Mock Three.js
-jest.mock('three', () => ({
-  Vector2: jest.fn().mockImplementation((x = 0, y = 0) => ({ x, y })),
-  Color: jest.fn().mockImplementation((_color) => ({
-    r: 1,
-    g: 1,
-    b: 1,
-    setHex: jest.fn(),
-    getHex: jest.fn(() => 0xffffff),
-  })),
-}));
+const defaultParams: NorosiUniformDefaults = {
+  width: 2,
+  height: 6,
+  topColor: '#F7D6BA',
+  bottomColor: '#F3A0B6',
+  opacity: 1.0,
+  seed: '1',
+  widthPx: 100,
+  lod: 'medium',
+};
+
+/**
+ * How far (Fumi px, before the sway) a band of `halfWidth` around any ribbon reaches,
+ * as the shader draws it: it measures the distance perpendicular to the ribbon, so the
+ * band's horizontal half-width is halfWidth·√(1 + slope²). Edge and slope only grow with
+ * the amplitude and frequency, so the worst seed has both at their maxima; scan its phase.
+ */
+function worstReachPx(t: RibbonTunables, halfWidth: number): number {
+  const amp = WAVE_AMP_MAX * t.ampScale;
+  const freq = WAVE_FREQ_MAX * t.freqScale;
+  const offset = (Math.max(t.waveCount, t.parentWaveCount) - 1) * 5;
+  let reach = 0;
+  for (let k = 0; k <= 2000; k++) {
+    const th = (k / 2000) * (Math.PI / 2);
+    const edge = amp * Math.sin(th) + halfWidth * Math.hypot(1, amp * freq * Math.cos(th));
+    reach = Math.max(reach, offset + edge);
+  }
+  return reach;
+}
+
+const BASE_UNIFORMS = [
+  'uTime',
+  'uTopColor',
+  'uBottomColor',
+  'uOpacity',
+  'uTopStep',
+  'uBottomStep',
+  'uWidthPx',
+  'uLod',
+  'uSwayPadding',
+  'uAspect',
+  'uWave',
+];
 
 describe('norosiShaders', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
+  describe('createNorosiUniforms', () => {
+    it('creates exactly the uniforms the fragment shader declares, as { value } objects', () => {
+      const uniforms = createNorosiUniforms(defaultParams);
+      const tunableUniforms = RIBBON_TUNABLE_KEYS.map((key) => RIBBON_TUNABLES[key].uniform);
+      const expected = [...BASE_UNIFORMS, ...tunableUniforms];
+      expect(Object.keys(uniforms).sort()).toEqual([...expected].sort());
+      for (const name of expected) {
+        expect(Object.keys(uniforms[name as keyof typeof uniforms])).toEqual(['value']);
+        expect(singleFragmentShader).toMatch(new RegExp(`uniform \\w+ +${name}\\b`));
+      }
+    });
+
+    it('applies the RIBBON_TUNABLES defaults when no overrides are given', () => {
+      const u = createNorosiUniforms(defaultParams);
+      for (const key of RIBBON_TUNABLE_KEYS) {
+        expect(u[RIBBON_TUNABLES[key].uniform].value).toBe(RIBBON_TUNABLES[key].default);
+      }
+      expect(u.uSwayPadding.value).toBe(ribbonPadding(resolveTunables()));
+    });
+
+    it('applies overrides, clamped to their range', () => {
+      const u = createNorosiUniforms({
+        ...defaultParams,
+        tunables: { bandPx: 120, blurSigma: 999, waveCount: 4.6 },
+      });
+      expect(u.uBandPx.value).toBe(120);
+      expect(u.uBlurSigma.value).toBe(RIBBON_TUNABLES.blurSigma.max);
+      expect(u.uWaveCount.value).toBe(5);
+    });
+
+    it('maps the base settings to their uniforms', () => {
+      const u = createNorosiUniforms(defaultParams);
+      expect(u.uTime.value).toBe(0);
+      expect(u.uOpacity.value).toBe(1.0);
+      expect(u.uAspect.value).toBe(3);
+      expect(u.uLod.value).toBe(1.0);
+    });
+
+    it('keeps the palette hex as sRGB numbers (no linearisation)', () => {
+      // The shader linearises for the filter maths and writes sRGB back; a
+      // pre-linearised value would come out darker (#F7D6BA → #EDAB7D).
+      const u = createNorosiUniforms(defaultParams);
+      expect(u.uTopColor.value).toBeInstanceOf(THREE.Color);
+      expect(u.uTopColor.value.r).toBeCloseTo(0xf7 / 255, 5);
+      expect(u.uTopColor.value.g).toBeCloseTo(0xd6 / 255, 5);
+      expect(u.uTopColor.value.b).toBeCloseTo(0xba / 255, 5);
+      expect(u.uBottomColor.value.r).toBeCloseTo(0xf3 / 255, 5);
+    });
+
+    it('accepts the CSS colour syntaxes THREE.Color.setStyle supports', () => {
+      for (const style of ['red', 'rgb(255,0,0)', 'hsl(240,100%,50%)', '#abc']) {
+        const c = srgbColor(style);
+        expect(Number.isFinite(c.r) && Number.isFinite(c.g) && Number.isFinite(c.b)).toBe(true);
+      }
+      expect(srgbColor('red').r).toBe(1);
+      expect(srgbColor('rgb(255,0,0)').g).toBe(0);
+    });
+
+    it('starts uWidthPx at the given on-screen width', () => {
+      expect(createNorosiUniforms(defaultParams).uWidthPx.value).toBe(100);
+    });
+
+    it('posterizes the end colours in linear light, as the shader would', () => {
+      // #F7D6BA → linear (0.930, 0.672, 0.491): 3 levels → (1, 1, 0.5); 6 → (1, 0.8, 0.4)
+      const u = createNorosiUniforms(defaultParams);
+      expect(u.uTopStep.value.toArray()).toEqual([1, 1, 0.5]);
+      applyTunables(u, resolveTunables({ levels: 6 }));
+      expect(u.uTopStep.value.toArray()).toEqual([1, 0.8, 0.4]);
+      // a colour change is picked up by the next applyTunables
+      u.uBottomColor.value.copy(srgbColor('#000000'));
+      applyTunables(u, resolveTunables());
+      expect(u.uBottomStep.value.toArray()).toEqual([0, 0, 0]);
+    });
+
+    it('maps lod names to 0 / 1 / 2', () => {
+      expect(createNorosiUniforms({ ...defaultParams, lod: 'low' }).uLod.value).toBe(0.0);
+      expect(createNorosiUniforms({ ...defaultParams, lod: 'medium' }).uLod.value).toBe(1.0);
+      expect(createNorosiUniforms({ ...defaultParams, lod: 'high' }).uLod.value).toBe(2.0);
+    });
   });
 
-  describe('createNorosiUniforms', () => {
-    // Updated to use top-level brightness instead of posterize object
-    // (posterize/halftone feature is commented out for future use)
-    const defaultParams = {
-      width: 2,
-      height: 6,
-      topColor: '#ff6b6b',
-      bottomColor: '#cc5555',
-      opacity: 1.0,
-      swayAmplitude: 0.15,
-      swayFrequency: 1.0,
-      flowSpeed: 0.8,
-      noiseScale: 1.0,
-      noiseAmplitude: 0.5,
-      edgeSoftness: 0.1,
-      densityBoost: 1.0,
-      alphaCurve: 1.0,
-      noiseLow: 0.0,
-      noiseHigh: 1.0,
-      brightness: 1.0,
-      targetWidthPx: 100,
-      lod: 'medium' as const,
-      swayPadding: 1.6,
-    };
-
-    it('should create uniforms with all required properties', () => {
-      const uniforms = createNorosiUniforms(defaultParams);
-
-      // Check that all expected uniform properties exist
-      // Note: posterize uniforms (uSize, uLevels, uGamma, etc.) are commented out
-      const expectedProperties = [
-        'uTime',
-        'uTopColor',
-        'uBottomColor',
-        'uOpacity',
-        'uSwayAmp',
-        'uSwayFreq',
-        'uFlowSpeed',
-        'uNoiseScale',
-        'uNoiseAmp',
-        'uEdgeSoftness',
-        'uAlphaBoost',
-        'uAlphaCurve',
-        'uNoiseLow',
-        'uNoiseHigh',
-        'uBrightness',
-        'uResolution',
-        'uLod',
-      ];
-
-      expectedProperties.forEach((prop) => {
-        expect(uniforms).toHaveProperty(prop);
-        expect(uniforms[prop as keyof typeof uniforms]).toHaveProperty('value');
-      });
+  describe('tunables', () => {
+    it('resolveTunables fills defaults, clamps, and rounds integer knobs', () => {
+      const t = resolveTunables({ density: Number.NaN, dilate: -5, levels: 3.6, ampScale: 1.33 });
+      expect(t.density).toBe(RIBBON_TUNABLES.density.default);
+      expect(t.dilate).toBe(RIBBON_TUNABLES.dilate.min);
+      expect(t.levels).toBe(4);
+      expect(t.ampScale).toBe(1.33);
+      expect(Object.keys(t).sort()).toEqual([...RIBBON_TUNABLE_KEYS].sort());
     });
 
-    it('should initialize uTime to 0', () => {
-      const uniforms = createNorosiUniforms(defaultParams);
-      expect(uniforms.uTime.value).toBe(0);
+    it('every default lies inside its range', () => {
+      for (const key of RIBBON_TUNABLE_KEYS) {
+        const spec = RIBBON_TUNABLES[key];
+        expect(spec.default).toBeGreaterThanOrEqual(spec.min);
+        expect(spec.default).toBeLessThanOrEqual(spec.max);
+      }
     });
 
-    // [REMOVED] uSize test - posterize feature commented out
-    // it('should create Vector2 for uSize with correct dimensions', () => {
-    //   const uniforms = createNorosiUniforms(defaultParams)
-    //   expect(THREE.Vector2).toHaveBeenCalledWith(defaultParams.width, defaultParams.height)
-    //   expect(uniforms.uSize.value).toEqual({ x: defaultParams.width, y: defaultParams.height })
-    // })
-
-    it('should create Color objects for top and bottom colors', () => {
-      const uniforms = createNorosiUniforms(defaultParams);
-
-      expect(THREE.Color).toHaveBeenCalledWith(defaultParams.topColor);
-      expect(THREE.Color).toHaveBeenCalledWith(defaultParams.bottomColor);
-      expect(uniforms.uTopColor.value).toBeDefined();
-      expect(uniforms.uBottomColor.value).toBeDefined();
+    it('ribbonPadding covers the widest ribbon, its blur and the sway', () => {
+      const t = resolveTunables();
+      const halfPx = (ribbonPadding(t) * t.bandPx) / 2;
+      const bundle = (Math.max(t.waveCount, t.parentWaveCount) - 1) * 5 + 5 + WAVE_AMP_MAX;
+      expect(halfPx).toBeGreaterThanOrEqual(bundle + 2 * t.blurSigma + t.dilate);
+      // grows with the amplitude, never below the logical width
+      expect(ribbonPadding({ ...t, ampScale: 2 })).toBeGreaterThan(ribbonPadding(t));
+      expect(ribbonPadding({ ...t, ampScale: 0, blurSigma: 1, bandPx: 300 })).toBe(1);
     });
 
-    it('should correctly map basic parameters to uniforms', () => {
-      const uniforms = createNorosiUniforms(defaultParams);
-
-      expect(uniforms.uOpacity.value).toBe(defaultParams.opacity);
-      expect(uniforms.uSwayAmp.value).toBe(defaultParams.swayAmplitude);
-      expect(uniforms.uSwayFreq.value).toBe(defaultParams.swayFrequency);
-      expect(uniforms.uFlowSpeed.value).toBe(defaultParams.flowSpeed);
-      expect(uniforms.uNoiseScale.value).toBe(defaultParams.noiseScale);
-      expect(uniforms.uNoiseAmp.value).toBe(defaultParams.noiseAmplitude);
-      expect(uniforms.uEdgeSoftness.value).toBe(defaultParams.edgeSoftness);
-      expect(uniforms.uAlphaBoost.value).toBe(defaultParams.densityBoost);
-      expect(uniforms.uAlphaCurve.value).toBe(defaultParams.alphaCurve);
-      expect(uniforms.uNoiseLow.value).toBe(defaultParams.noiseLow);
-      expect(uniforms.uNoiseHigh.value).toBe(defaultParams.noiseHigh);
+    it('ribbonPadding also covers a steep stroke at the slider maxima', () => {
+      // Coverage ends 1.9 σ past the stroke, plus the dilate
+      const t = resolveTunables({ ampScale: 2.5, freqScale: 4 });
+      const halfPx = (ribbonPadding(t) * t.bandPx) / 2;
+      const reach = worstReachPx(t, 5 + 1.9 * t.blurSigma + t.dilate);
+      expect(halfPx).toBeGreaterThanOrEqual(reach + t.swayAmplitude * t.bandPx);
     });
 
-    // [REMOVED] posterize test - feature commented out, brightness is now top-level
-    // it('should correctly map posterize parameters to uniforms', () => {
-    //   const uniforms = createNorosiUniforms(defaultParams)
-    //   expect(uniforms.uLevels.value).toBe(defaultParams.posterize.levels)
-    //   expect(uniforms.uGamma.value).toBe(defaultParams.posterize.gamma)
-    //   expect(uniforms.uBrightness.value).toBe(defaultParams.posterize.brightness)
-    //   expect(uniforms.uThreshold.value).toBe(defaultParams.posterize.threshold)
-    //   expect(uniforms.uSmoothness.value).toBe(defaultParams.posterize.smoothness)
-    //   expect(uniforms.uDotSize.value).toBe(defaultParams.posterize.dotSize)
-    //   expect(uniforms.uDotDensity.value).toBe(defaultParams.posterize.dotDensity)
-    //   expect(uniforms.uColorBoost.value).toBe(defaultParams.posterize.colorBoost)
-    //   expect(uniforms.uHalftoneStrength.value).toBe(defaultParams.posterize.halftoneStrength)
-    // })
-
-    it('should correctly map brightness to uBrightness uniform', () => {
-      const uniforms = createNorosiUniforms(defaultParams);
-      expect(uniforms.uBrightness.value).toBe(defaultParams.brightness);
-    });
-
-    it('should calculate resolution correctly', () => {
-      const uniforms = createNorosiUniforms(defaultParams);
-
-      const expectedResolutionY = Math.max(
-        1,
-        Math.floor(defaultParams.targetWidthPx / (defaultParams.width / defaultParams.height)),
-      );
-
-      expect(THREE.Vector2).toHaveBeenCalledWith(defaultParams.targetWidthPx, expectedResolutionY);
-      expect(uniforms.uResolution.value).toBeDefined();
-    });
-
-    it('should handle different LOD values correctly', () => {
-      const lodTestCases = [
-        { lod: 'low' as const, expected: 0.0 },
-        { lod: 'medium' as const, expected: 1.0 },
-        { lod: 'high' as const, expected: 2.0 },
-      ];
-
-      lodTestCases.forEach(({ lod, expected }) => {
-        const uniforms = createNorosiUniforms({ ...defaultParams, lod });
-        expect(uniforms.uLod.value).toBe(expected);
-      });
-    });
-
-    it('should handle edge case dimensions', () => {
-      const edgeCases = [
-        { width: 0.1, height: 0.1, targetWidthPx: 1 },
-        { width: 100, height: 200, targetWidthPx: 1000 },
-        { width: 1, height: 10, targetWidthPx: 50 },
-      ];
-
-      edgeCases.forEach(({ width, height, targetWidthPx }) => {
-        const params = { ...defaultParams, width, height, targetWidthPx };
-        const uniforms = createNorosiUniforms(params);
-
-        const expectedResolutionY = Math.max(1, Math.floor(targetWidthPx / (width / height)));
-
-        // Note: uSize is now commented out (posterize feature)
-        expect(uniforms.uResolution.value).toEqual({ x: targetWidthPx, y: expectedResolutionY });
-      });
-    });
-
-    it('should ensure minimum resolution Y of 1', () => {
-      const params = {
-        ...defaultParams,
-        width: 1000, // Very wide
-        height: 1, // Very short
-        targetWidthPx: 10, // Small target
+    it('ribbonHitboxWidth spans the drawn, swaying strokes, inside the plane, never under 0.85', () => {
+      const cases: Record<string, RibbonTunables> = {
+        defaults: resolveTunables(),
+        // steep strokes widen sideways: 166.7 px against a constant-width 165 px
+        steep: resolveTunables({ ampScale: 2.5, freqScale: 4, waveCount: 8, parentWaveCount: 0 }),
+        // no amplitude, wide sway: the sway alone pushes the outer stroke out (35 + 5 + 27 px)
+        swaying: resolveTunables({
+          ampScale: 0,
+          waveCount: 8,
+          parentWaveCount: 0,
+          swayAmplitude: 0.3,
+        }),
       };
-
-      const uniforms = createNorosiUniforms(params);
-      expect(uniforms.uResolution.value.y).toBeGreaterThanOrEqual(1);
+      for (const [name, t] of Object.entries(cases)) {
+        const halfPx = (ribbonHitboxWidth(t) * t.bandPx) / 2;
+        const strokeEdge = worstReachPx(t, 5) + t.swayAmplitude * t.bandPx;
+        expect({ name, covers: halfPx >= strokeEdge }).toEqual({ name, covers: true });
+        expect(ribbonHitboxWidth(t)).toBeLessThan(ribbonPadding(t));
+      }
+      const t = cases.defaults;
+      expect(
+        ribbonHitboxWidth({
+          ...t,
+          ampScale: 0,
+          waveCount: 1,
+          parentWaveCount: 0,
+          coreWidth: 0,
+          swayAmplitude: 0,
+        }),
+      ).toBe(0.85);
     });
 
-    it('should handle different color formats', () => {
-      const colorTests = [
-        { topColor: '#ffffff', bottomColor: '#000000' },
-        { topColor: 'red', bottomColor: 'blue' },
-        { topColor: 'rgb(255,0,0)', bottomColor: 'hsl(240,100%,50%)' },
-      ];
+    it('applyTunables writes the values and the padding they imply', () => {
+      const u = createNorosiUniforms(defaultParams);
+      const t = resolveTunables({ coreWidth: 0.8, dashGap: 12 });
+      applyTunables(u, t);
+      expect(u.uCoreWidth.value).toBe(0.8);
+      expect(u.uDashGap.value).toBe(12);
+      expect(u.uSwayPadding.value).toBe(ribbonPadding(t));
+    });
+  });
 
-      colorTests.forEach(({ topColor, bottomColor }) => {
-        const params = { ...defaultParams, topColor, bottomColor };
-        const uniforms = createNorosiUniforms(params);
-
-        expect(THREE.Color).toHaveBeenCalledWith(topColor);
-        expect(THREE.Color).toHaveBeenCalledWith(bottomColor);
-        expect(uniforms.uTopColor.value).toBeDefined();
-        expect(uniforms.uBottomColor.value).toBeDefined();
-      });
+  describe('ribbon parameters', () => {
+    it('fills main + parent entries within the Fumi ranges', () => {
+      const u = createNorosiUniforms(defaultParams);
+      expect(u.uWave.value).toHaveLength(MAX_WAVES * 2);
+      for (const wave of u.uWave.value) {
+        expect(wave).toBeInstanceOf(THREE.Vector3);
+        expect(wave.x).toBeGreaterThanOrEqual(WAVE_AMP_MIN);
+        expect(wave.x).toBeLessThanOrEqual(WAVE_AMP_MAX);
+        expect(wave.y).toBeGreaterThanOrEqual(WAVE_FREQ_MIN);
+        expect(wave.y).toBeLessThanOrEqual(WAVE_FREQ_MIN + WAVE_FREQ_SPAN);
+        expect(wave.z).toBeGreaterThanOrEqual(0);
+        expect(wave.z).toBeLessThan(Math.PI * 2);
+      }
     });
 
-    it('should handle extreme parameter values', () => {
-      const extremeParams = {
-        ...defaultParams,
-        opacity: 0,
-        swayAmplitude: 0,
-        swayFrequency: 100,
-        flowSpeed: 0.001,
-        noiseScale: 1000,
-        noiseAmplitude: 0,
-        edgeSoftness: 1,
-        densityBoost: 10,
-        alphaCurve: 0.1,
-        noiseLow: -1,
-        noiseHigh: 2,
-      };
-
-      const uniforms = createNorosiUniforms(extremeParams);
-
-      expect(uniforms.uOpacity.value).toBe(0);
-      expect(uniforms.uSwayAmp.value).toBe(0);
-      expect(uniforms.uSwayFreq.value).toBe(100);
-      expect(uniforms.uFlowSpeed.value).toBe(0.001);
-      expect(uniforms.uNoiseScale.value).toBe(1000);
-      expect(uniforms.uNoiseAmp.value).toBe(0);
-      expect(uniforms.uEdgeSoftness.value).toBe(1);
-      expect(uniforms.uAlphaBoost.value).toBe(10);
-      expect(uniforms.uAlphaCurve.value).toBe(0.1);
-      expect(uniforms.uNoiseLow.value).toBe(-1);
-      expect(uniforms.uNoiseHigh.value).toBe(2);
+    it('is deterministic per seed and differs between seeds', () => {
+      const amps = (seed: string) =>
+        createNorosiUniforms({ ...defaultParams, seed }).uWave.value.map((w) => w.toArray());
+      expect(amps('244499820122934587')).toEqual(amps('244499820122934587'));
+      expect(amps('244499820122934587')).not.toEqual(amps('244499820122934588'));
     });
 
-    // [REMOVED] posterize test - feature commented out
-    // it('should handle extreme posterize values', () => {
-    //   const extremePosterize = {
-    //     levels: 256,
-    //     gamma: 0.1,
-    //     brightness: 5.0,
-    //     threshold: 0.0,
-    //     smoothness: 1.0,
-    //     dotSize: 0.01,
-    //     dotDensity: 100,
-    //     colorBoost: 10,
-    //     halftoneStrength: 1.0,
-    //   }
-    //   const params = { ...defaultParams, posterize: extremePosterize }
-    //   const uniforms = createNorosiUniforms(params)
-    //   expect(uniforms.uLevels.value).toBe(256)
-    //   expect(uniforms.uGamma.value).toBe(0.1)
-    //   expect(uniforms.uBrightness.value).toBe(5.0)
-    //   expect(uniforms.uThreshold.value).toBe(0.0)
-    //   expect(uniforms.uSmoothness.value).toBe(1.0)
-    //   expect(uniforms.uDotSize.value).toBe(0.01)
-    //   expect(uniforms.uDotDensity.value).toBe(100)
-    //   expect(uniforms.uColorBoost.value).toBe(10)
-    //   expect(uniforms.uHalftoneStrength.value).toBe(1.0)
-    // })
+    it('setWaveParams rewrites the vectors in place (three re-uploads changed arrays)', () => {
+      const u = createNorosiUniforms(defaultParams);
+      const first = u.uWave.value[0];
+      const before = first.toArray();
+      setWaveParams(u, 'another-seed');
+      expect(u.uWave.value[0]).toBe(first);
+      expect(first.toArray()).not.toEqual(before);
+    });
 
-    it('should handle extreme brightness values', () => {
-      const params = { ...defaultParams, brightness: 5.0 };
-      const uniforms = createNorosiUniforms(params);
-      expect(uniforms.uBrightness.value).toBe(5.0);
+    it('hashString is stable, 32-bit and sensitive to every character', () => {
+      expect(hashString('norosi')).toBe(hashString('norosi'));
+      expect(hashString('norosi')).not.toBe(hashString('norosj'));
+      expect(hashString('')).toBe(0x811c9dc5);
+      expect(Number.isInteger(hashString('x')) && hashString('x') >= 0).toBe(true);
+    });
+  });
+
+  describe('shader sources', () => {
+    it('are GLSL strings with a main function and an explicit float precision', () => {
+      expect(typeof singleVertexShader).toBe('string');
+      expect(singleVertexShader).toMatch(/void main\(\)/);
+      expect(singleFragmentShader).toMatch(/void main\(\)/);
+      expect(singleFragmentShader).toMatch(/precision (lowp|mediump|highp) float/);
+    });
+
+    it('sizes the ribbon array from the JS bound and has no leftover noise uniforms', () => {
+      expect(singleFragmentShader).toContain(`#define MAX_RIBBONS ${MAX_WAVES * 2}`);
+      expect(singleFragmentShader).toContain('uniform vec3  uWave[MAX_RIBBONS]');
+      expect(singleFragmentShader).not.toMatch(/uNoise|uEdgeSoftness|uAlphaCurve|uBrightness/);
+      // three prepends its own version / precision prefix
+      expect(singleFragmentShader).not.toContain('#version');
+    });
+  });
+
+  describe('nextLod', () => {
+    it('upgrades eagerly and downgrades only well below the thresholds', () => {
+      // from high
+      expect(nextLod(2, 170)).toBe(2);
+      expect(nextLod(2, 150)).toBe(1);
+      expect(nextLod(2, 50)).toBe(0);
+      // from medium
+      expect(nextLod(1, 199)).toBe(1);
+      expect(nextLod(1, 200)).toBe(2);
+      expect(nextLod(1, 70)).toBe(1);
+      expect(nextLod(1, 60)).toBe(0);
+      // from low
+      expect(nextLod(0, 90)).toBe(0);
+      expect(nextLod(0, 96)).toBe(1);
+      expect(nextLod(0, 250)).toBe(2);
     });
   });
 
   describe('toLodValue', () => {
-    it('should convert low LOD to 0.0', () => {
+    it('converts lod names to shader values', () => {
       expect(toLodValue('low')).toBe(0.0);
-    });
-
-    it('should convert medium LOD to 1.0', () => {
       expect(toLodValue('medium')).toBe(1.0);
-    });
-
-    it('should convert high LOD to 2.0', () => {
       expect(toLodValue('high')).toBe(2.0);
-    });
-
-    it('should handle undefined by defaulting to high', () => {
-      expect(toLodValue(undefined as any)).toBe(2.0);
-    });
-
-    it('should handle invalid LOD values by defaulting to high', () => {
-      const invalidLods = ['invalid', '', null, 123, {}, []];
-
-      invalidLods.forEach((invalidLod) => {
-        expect(toLodValue(invalidLod as any)).toBe(2.0);
-      });
-    });
-  });
-
-  describe('shader compilation', () => {
-    it('should have vertex and fragment shaders defined', () => {
-      const { singleVertexShader, singleFragmentShader } = require('../norosiShaders');
-
-      expect(typeof singleVertexShader).toBe('string');
-      expect(typeof singleFragmentShader).toBe('string');
-      expect(singleVertexShader.length).toBeGreaterThan(0);
-      expect(singleFragmentShader.length).toBeGreaterThan(0);
-    });
-
-    it('should include required uniform declarations in shaders', () => {
-      const { singleVertexShader, singleFragmentShader } = require('../norosiShaders');
-
-      // Check for key uniforms in the shaders
-      // Note: uSize is now commented out (posterize feature)
-      const keyUniforms = ['uTime', 'uTopColor', 'uBottomColor'];
-
-      keyUniforms.forEach((uniform) => {
-        const hasUniformInVertex = singleVertexShader.includes(uniform);
-        const hasUniformInFragment = singleFragmentShader.includes(uniform);
-
-        // At least one shader should contain the uniform
-        expect(hasUniformInVertex || hasUniformInFragment).toBe(true);
-      });
-    });
-
-    it('should have proper GLSL syntax structure', () => {
-      const { singleVertexShader, singleFragmentShader } = require('../norosiShaders');
-
-      // Basic GLSL syntax checks
-      expect(singleVertexShader).toMatch(/void\s+main\s*\(\s*\)/);
-      expect(singleFragmentShader).toMatch(/void\s+main\s*\(\s*\)/);
-
-      // Should have proper precision declarations for fragment shader
-      expect(singleFragmentShader).toMatch(/precision\s+(lowp|mediump|highp)\s+float/);
-    });
-  });
-
-  describe('uniform value types', () => {
-    // Updated to use top-level brightness instead of posterize object
-    const testParams = {
-      width: 2,
-      height: 6,
-      topColor: '#ff6b6b',
-      bottomColor: '#cc5555',
-      opacity: 1.0,
-      swayAmplitude: 0.15,
-      swayFrequency: 1.0,
-      flowSpeed: 0.8,
-      noiseScale: 1.0,
-      noiseAmplitude: 0.5,
-      edgeSoftness: 0.1,
-      densityBoost: 1.0,
-      alphaCurve: 1.0,
-      noiseLow: 0.0,
-      noiseHigh: 1.0,
-      brightness: 1.0,
-      targetWidthPx: 100,
-      lod: 'medium' as const,
-      swayPadding: 1.6,
-    };
-
-    it('should create proper uniform value structure', () => {
-      const uniforms = createNorosiUniforms(testParams);
-
-      // Check that all uniforms have the correct { value: ... } structure
-      Object.entries(uniforms).forEach(([, uniform]) => {
-        expect(uniform).toHaveProperty('value');
-        expect(typeof uniform).toBe('object');
-        expect(Object.keys(uniform)).toEqual(['value']);
-      });
-    });
-
-    it('should have appropriate value types for each uniform', () => {
-      const uniforms = createNorosiUniforms(testParams);
-
-      // Numbers (posterize uniforms removed)
-      const numberUniforms = [
-        'uTime',
-        'uOpacity',
-        'uSwayAmp',
-        'uSwayFreq',
-        'uFlowSpeed',
-        'uNoiseScale',
-        'uNoiseAmp',
-        'uEdgeSoftness',
-        'uAlphaBoost',
-        'uAlphaCurve',
-        'uNoiseLow',
-        'uNoiseHigh',
-        'uBrightness',
-        'uLod',
-      ];
-
-      numberUniforms.forEach((uniformName) => {
-        expect(typeof uniforms[uniformName as keyof typeof uniforms].value).toBe('number');
-      });
-
-      // Vector2 objects (uSize removed - posterize feature)
-      const vector2Uniforms = ['uResolution'];
-      vector2Uniforms.forEach((uniformName) => {
-        const value = uniforms[uniformName as keyof typeof uniforms].value;
-        expect(value).toHaveProperty('x');
-        expect(value).toHaveProperty('y');
-        expect(typeof value.x).toBe('number');
-        expect(typeof value.y).toBe('number');
-      });
-
-      // Color objects
-      const colorUniforms = ['uTopColor', 'uBottomColor'];
-      colorUniforms.forEach((uniformName) => {
-        const value = uniforms[uniformName as keyof typeof uniforms].value;
-        expect(value).toHaveProperty('r');
-        expect(value).toHaveProperty('g');
-        expect(value).toHaveProperty('b');
-      });
     });
   });
 });

@@ -8,6 +8,7 @@
  */
 
 import { buildJsonRequest, readJson } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 // Defensive: weather deps are mocked below, but keep the route require safe if
 // any transitive module reaches `import 'server-only'`.
@@ -60,7 +61,11 @@ describe('POST /api/weather', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('9');
     expect(res.headers.get('X-RateLimit-Scope')).toBe('ip');
-    expect(mockCheckRateLimit).toHaveBeenCalledWith('weather:ip:1.2.3.4', 10, 60000);
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(
+      rateLimitStoreKey('WEATHER_IP', '1.2.3.4'),
+      10,
+      60000,
+    );
   });
 
   it('returns 429 when over the limit (still using the namespaced key)', async () => {
@@ -75,7 +80,11 @@ describe('POST /api/weather', () => {
     const body = await readJson(res);
 
     expect(res.status).toBe(429);
-    expect(mockCheckRateLimit).toHaveBeenCalledWith('weather:ip:1.2.3.4', 10, 60000);
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(
+      rateLimitStoreKey('WEATHER_IP', '1.2.3.4'),
+      10,
+      60000,
+    );
     expect(mockGetWeatherWithFallback).not.toHaveBeenCalled();
     expect(body.requestId).toEqual(expect.any(String));
     expect(res.headers.get('Cache-Control')).toBe('no-store');
@@ -92,14 +101,14 @@ describe('POST /api/weather', () => {
   // WeatherService ever yields an out-of-range value.
   it('coerces an out-of-range weather value to the safe residual (2)', async () => {
     mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 9 });
-    mockGetWeatherWithFallback.mockResolvedValue({ weather: 61, source: 'cache' });
+    mockGetWeatherWithFallback.mockResolvedValue({ weather: 61, source: 'api' });
 
     const res = await POST(buildWeatherRequest());
     const body = await readJson(res);
 
     expect(res.status).toBe(200);
     expect(body.colorIndex).toBe(2);
-    expect(body.colorIndexSource).toBe('cache');
+    expect(body.colorIndexSource).toBe('api');
   });
 
   it('marks validation and upstream failure responses no-store', async () => {

@@ -48,13 +48,14 @@ export function useSelectedNFTInRange(): UseSelectedNFTInRangeResult {
   const selectedTokenId = useSelector(selectSelectedTokenId);
   const colorIndex = useSelector(selectWeatherColorIndex);
 
-  // Day/night boundary proxy for memo invalidation
-  const isNight = isNightTime();
+  // Sun position at the observer; also invalidates the memo at the day/night boundary
+  const isNightMode = isNightTime(gpsPosition);
 
   return useMemo(() => {
+    // Smoke growth is sampled when the inputs change, not on a clock (pre-existing behavior).
+    // eslint-disable-next-line react-hooks/purity
     const now = Math.floor(Date.now() / 1000);
-    const observerRange = calculateObserverVisibility(colorIndex, now);
-    const isNightMode = isNightTime(now);
+    const observerRange = calculateObserverVisibility(colorIndex, isNightMode);
 
     // No GPS position - can't determine range
     if (!gpsPosition) {
@@ -102,6 +103,5 @@ export function useSelectedNFTInRange(): UseSelectedNFTInRangeResult {
       smokeReach,
       isNightMode,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gpsPosition, selectedToken, selectedTokenId, colorIndex, isNight]);
+  }, [gpsPosition, selectedToken, selectedTokenId, colorIndex, isNightMode]);
 }

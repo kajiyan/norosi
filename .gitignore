@@ -54,8 +54,6 @@ lerna-debug.log*
 .serena/
 .cursor/
 .aider/
-.vibe/db/
-.vibe/logs/
 .playwright-mcp/
 
 # Temp files
@@ -77,8 +75,9 @@ deployments/
 !packages/contracts/deployments/
 packages/contracts/deployments/*
 !packages/contracts/deployments/deployment-amoy-latest.json
-!packages/contracts/deployments/deployment-sepolia-latest.json
 !packages/contracts/deployments/deployment-polygon-latest.json
+# Frozen record of the replaced Mainnet V1 deployment (deploy.ts overwrites -latest).
+!packages/contracts/deployments/deployment-polygon-v1.json
 
 # Coverage
 coverage.json
@@ -94,15 +93,6 @@ packages/contracts/scripts/debug-*.ts
 !/docs/security/
 packages/frontend/ca.crt
 packages/frontend/ca.key
-
-# Machine Learning Models (ONNX, ORT, WASM)
-# Keep files locally but exclude from version control
-packages/frontend/public/models/skyseg/*.onnx
-packages/frontend/public/models/skyseg/*.ort
-packages/frontend/public/models/skyseg/*.ort.br
-packages/frontend/public/models/skyseg/*.wasm
-packages/frontend/public/models/skyseg/*.mjs
-!packages/frontend/public/models/skyseg/README.md
 
 # Model backup directory
 .model-backup/

@@ -41,3 +41,22 @@ describe('ReferredByCard a11y (Issue #313)', () => {
     expect(container.querySelector('.referred-by-card__paper > .sr-only')).toBeNull();
   });
 });
+
+describe('ReferredByCard の天気アイコン', () => {
+  const iconOf = (colorIndex: string) =>
+    render(
+      <ReferredByCard token={createMockToken({ colorIndex })} chain="amoy" address="0x123" />,
+    ).container.querySelector('.referred-by-card__weather-icon');
+
+  it.each(['0', '12'])('天気の番号 %s はアイコンを出す', (colorIndex) => {
+    expect(iconOf(colorIndex)).not.toBeNull();
+  });
+
+  // 13 を 12 に丸めると「霧」のアイコンと読み上げが出てしまう。
+  it.each(['13', '', 'x'])(
+    '天気の記録なし・読めない値（"%s"）はアイコンを出さない',
+    (colorIndex) => {
+      expect(iconOf(colorIndex)).toBeNull();
+    },
+  );
+});

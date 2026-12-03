@@ -1,5 +1,9 @@
 import {
   createNorosiUniforms,
+  DEFAULT_SEED,
+  nextLod,
+  resolveTunables,
+  ribbonHitboxWidth,
   singleFragmentShader,
   singleVertexShader,
   type NorosiUniforms,
@@ -17,19 +21,18 @@ import {
  * ShaderMaterial only reads their numeric fields. Whether this composites cleanly in
  * the sky layer is the Gate-4 question the on-device run answers.
  *
- * Scope: the smoke plane plus the invisible tap HITBOX (the /ar parity raycast
- * target — see norosiPlacement's tap handler). TextMarquee / NFT data / GPS
+ * Scope: the smoke plane plus the invisible tap HITBOX (the raycast target of
+ * norosiPlacement's tap handler). TextMarquee / NFT data / GPS
  * placement live in their own modules (Phases 4b–6).
  */
 
-// Mirrors Norosi.tsx: geometry is wider than the logical body so sway can't clip.
-const SWAY_PADDING = 1.6;
+// The on-screen width (and with it the LOD, nextLod) is measured every
+// LOD_TICK_INTERVAL frames — it changes slowly as the user walks.
+const LOD_TICK_INTERVAL = 10;
 
-// Mirrors Norosi.tsx HITBOX_*_MULTIPLIER: tap selection raycasts ONLY against a
-// smaller invisible plane (85% width / 95% height of the LOGICAL smoke body),
-// never the sway-padded visual mesh — otherwise the tappable area would be 1.6×
-// wider than /ar's.
-const HITBOX_WIDTH_MULTIPLIER = 0.85;
+// Tap selection raycasts ONLY against an invisible plane as
+// wide as the drawn ribbons (ribbonHitboxWidth) and 95% of the height, never the
+// padded visual mesh, whose blur margin would widen the tappable area further.
 const HITBOX_HEIGHT_MULTIPLIER = 0.95;
 
 /** userData flag marking the tap-hitbox mesh — the placement's raycast filter key. */
@@ -43,16 +46,33 @@ type AframeGlobal = {
   registerComponent: (name: string, definition: Record<string, unknown>) => void;
 };
 
+type Vec3Like = {
+  set: (x: number, y: number, z: number) => Vec3Like;
+  applyMatrix4: (m: unknown) => Vec3Like;
+  project: (camera: unknown) => Vec3Like;
+  x: number;
+};
+
 type NorosiSmokeThis = {
-  el: { setObject3D: (name: string, obj: object) => void; removeObject3D: (name: string) => void };
+  el: {
+    setObject3D: (name: string, obj: object) => void;
+    removeObject3D: (name: string) => void;
+    // Engine-provided on a live scene; absent on the test's fake entity
+    sceneEl?: { camera?: unknown; canvas?: HTMLCanvasElement } | null;
+    object3D?: { matrixWorld: unknown };
+  };
   data: {
     width: number;
     height: number;
     topColor: string;
     bottomColor: string;
     opacity: number;
+    seed: string;
   };
   _uniforms?: NorosiUniforms;
+  _lodFrame?: number;
+  _pL?: Vec3Like;
+  _pR?: Vec3Like;
   _geometry?: { dispose: () => void };
   _material?: { dispose: () => void };
   _hitboxGeometry?: { dispose: () => void };
@@ -76,33 +96,29 @@ export function registerNorosiSmokeComponent(): void {
       topColor: { type: 'color', default: '#F3A0B6' },
       bottomColor: { type: 'color', default: '#D3FFE2' },
       opacity: { type: 'number', default: 1 },
+      // Seeds the ribbon shapes (the tokenId); '' → DEFAULT_SEED.
+      seed: { type: 'string', default: '' },
     },
 
     init(this: NorosiSmokeThis) {
       const d = this.data;
-      const geometry = new THREE.PlaneGeometry(d.width * SWAY_PADDING, d.height);
+      const tunables = resolveTunables(); // AR shows the default look
       const uniforms = createNorosiUniforms({
         width: d.width,
         height: d.height,
         topColor: d.topColor,
         bottomColor: d.bottomColor,
         opacity: d.opacity,
-        // Same defaults the production smokeSettings clamp to.
-        swayAmplitude: 0.25,
-        swayFrequency: 1.0,
-        flowSpeed: 1.2,
-        noiseScale: 1.8,
-        noiseAmplitude: 0.18,
-        edgeSoftness: 0.45,
-        densityBoost: 2.5,
-        alphaCurve: 0.45,
-        noiseLow: 0.05,
-        noiseHigh: 0.75,
-        brightness: 1.0,
-        targetWidthPx: 256,
+        seed: d.seed || DEFAULT_SEED,
+        widthPx: 256,
         lod: 'high',
-        swayPadding: SWAY_PADDING,
+        tunables,
       });
+      // Plane width from the padding the shader maps x with (one source)
+      const geometry = new THREE.PlaneGeometry(d.width * uniforms.uSwayPadding.value, d.height);
+      this._lodFrame = 0;
+      this._pL = new THREE.Vector3() as unknown as Vec3Like;
+      this._pR = new THREE.Vector3() as unknown as Vec3Like;
       const material = new THREE.ShaderMaterial({
         vertexShader: singleVertexShader,
         fragmentShader: singleFragmentShader,
@@ -120,11 +136,10 @@ export function registerNorosiSmokeComponent(): void {
       this._geometry = geometry;
       this._material = material;
 
-      // Invisible tap hitbox — the /ar parity target (Norosi.tsx renders the
-      // same plane: 0.85w×0.95h at the smoke centre, opacity 0 but visible so
-      // the Raycaster sees it; colorWrite/depth off so it never draws).
+      // Invisible tap hitbox at the smoke centre (opacity 0 but visible so the
+      // Raycaster sees it; colorWrite/depth off so it never draws).
       const hitboxGeometry = new THREE.PlaneGeometry(
-        d.width * HITBOX_WIDTH_MULTIPLIER,
+        d.width * ribbonHitboxWidth(tunables),
         d.height * HITBOX_HEIGHT_MULTIPLIER,
       );
       const hitboxMaterial = new THREE.MeshBasicMaterial({
@@ -143,7 +158,30 @@ export function registerNorosiSmokeComponent(): void {
     },
 
     tick(this: NorosiSmokeThis, _time: number, deltaMs: number) {
-      if (this._uniforms) this._uniforms.uTime.value += (deltaMs || 16) / 1000;
+      const u = this._uniforms;
+      if (!u) return;
+      u.uTime.value += (deltaMs || 16) / 1000;
+
+      // On-screen width of the logical body at mid-height (as Norosi.tsx useFrame).
+      // Skipped until the engine camera exists.
+      this._lodFrame = ((this._lodFrame ?? 0) + 1) % LOD_TICK_INTERVAL;
+      if (this._lodFrame !== 0) return;
+      const cam = this.el.sceneEl?.camera;
+      const obj = this.el.object3D;
+      const canvasWidth = this.el.sceneEl?.canvas?.clientWidth ?? 0;
+      if (!cam || !obj || !this._pL || !this._pR || canvasWidth === 0) return;
+      const { width, height } = this.data;
+      const ndcL = this._pL
+        .set(-width / 2, height / 2, 0)
+        .applyMatrix4(obj.matrixWorld)
+        .project(cam);
+      const ndcR = this._pR
+        .set(width / 2, height / 2, 0)
+        .applyMatrix4(obj.matrixWorld)
+        .project(cam);
+      const widthPx = Math.abs(ndcR.x - ndcL.x) * 0.5 * canvasWidth;
+      u.uWidthPx.value = Math.max(1, widthPx); // the shader's step anti-aliasing
+      u.uLod.value = nextLod(u.uLod.value, widthPx);
     },
 
     remove(this: NorosiSmokeThis) {

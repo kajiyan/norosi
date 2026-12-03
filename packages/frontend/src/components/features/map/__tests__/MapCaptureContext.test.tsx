@@ -105,7 +105,6 @@ it('isolates failures: one rejects without setting a shared error or blocking ot
       'data:image/png;base64,OK',
     );
   });
-  expect(result.current.error).toBeNull(); // no shared-error fan-out
 });
 
 it('does not cache a failed capture (re-request re-invokes)', async () => {

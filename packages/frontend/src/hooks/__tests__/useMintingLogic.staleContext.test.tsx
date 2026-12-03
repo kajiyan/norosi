@@ -40,9 +40,6 @@ jest.mock('@/lib/auth/authStatusClient', () => ({
 }));
 jest.mock('@/components/ui/Toast', () => ({ useToast: () => ({ addToast: jest.fn() }) }));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
-jest.mock('@/lib/experiment/useExperimentCondition', () => ({
-  useExperimentCondition: () => ({ condition: null }),
-}));
 jest.mock('@/lib/validation/apiSchemas', () => ({
   parseSignatureResponse: () => ({
     success: true,

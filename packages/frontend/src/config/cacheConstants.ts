@@ -39,5 +39,3 @@ export const CACHE_CONFIG = {
   MEMORY_WARNING_THRESHOLD_MB: 8, // Warn at 8MB
   MEMORY_CRITICAL_THRESHOLD_MB: 10, // Force cleanup at 10MB
 } as const;
-
-export type CacheConfig = typeof CACHE_CONFIG;

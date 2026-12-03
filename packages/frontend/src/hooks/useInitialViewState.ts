@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { cellToLatLng } from 'h3-js';
 import { useTopHotspots } from './useTopHotspots';
 import { INITIAL_VIEW_STATE, JAPAN_OVERVIEW_VIEW_STATE, MAP_CONFIG } from '@/config/mapConstants';
@@ -27,6 +27,12 @@ interface UseInitialViewStateOptions {
   persistInSession?: boolean;
   /** Previously saved viewport to restore (skips hotspot/GPS flyTo) */
   restoredViewport?: ViewState | null;
+  /**
+   * Opened from a link to a token (useLinkedToken): fly in to the URL coordinates
+   * from the Japan overview. Any other URL coordinates (the map's own URL: reload,
+   * AR → Map, Back, a shared view) open right there.
+   */
+  flyIn?: boolean;
 }
 
 interface UseInitialViewStateResult {
@@ -92,6 +98,8 @@ function h3CellToViewState(cellId: string, zoom: number): ViewState | null {
  * Hook to determine initial map view state based on hotspots
  *
  * Behavior:
+ * - URL coordinates at mount: Start directly at them (no flyTo), like Google Maps
+ * - URL coordinates from a token link (flyIn): Start with Japan overview, animate to them
  * - First visit (no cache): Start with Japan overview, animate to random hotspot
  * - Return visit (cached): Start directly at cached hotspot position
  * - No hotspots: Stay at Japan overview (no flyTo)
@@ -120,6 +128,7 @@ export function useInitialViewState(
     enabled = true,
     persistInSession = MAP_CONFIG.HOTSPOT.PERSIST_SESSION,
     restoredViewport,
+    flyIn = false,
   } = options;
 
   // Check for cached hotspot on mount (synchronous)
@@ -130,10 +139,9 @@ export function useInitialViewState(
 
   const [selectedHotspotId, setSelectedHotspotId] = useState<string | null>(null);
   const [hasSelected, setHasSelected] = useState(false);
-  const [flyToComplete, setFlyToComplete] = useState(false);
-
-  // Track previous URL coordinates to detect changes
-  const prevUrlCoordsRef = useRef<typeof urlCoordinates>(null);
+  // URL coordinates present at mount open in place, so there is nothing to fly to —
+  // unless a token link asks for the fly-in.
+  const [flyToComplete, setFlyToComplete] = useState(() => !!urlCoordinates && !flyIn);
 
   // Fetch hotspots (skipped if we have a valid cached hotspot)
   const { hotspots, loading } = useTopHotspots({
@@ -154,30 +162,6 @@ export function useInitialViewState(
       }
     }
   }, [cachedHotspotId, hasSelected, urlCoordinates, expectingUrlCoordinates]);
-
-  // Reset flyToComplete when URL coordinates change to a different value
-  // This enables re-animation when user navigates to a different coordinate URL
-  useEffect(() => {
-    // Skip if no URL coordinates
-    if (!urlCoordinates) {
-      prevUrlCoordsRef.current = null;
-      return;
-    }
-
-    const prev = prevUrlCoordsRef.current;
-
-    // If we have previous coordinates and they differ, reset flyToComplete
-    if (
-      prev &&
-      (prev.latitude !== urlCoordinates.latitude ||
-        prev.longitude !== urlCoordinates.longitude ||
-        prev.zoom !== urlCoordinates.zoom)
-    ) {
-      setFlyToComplete(false);
-    }
-
-    prevUrlCoordsRef.current = urlCoordinates;
-  }, [urlCoordinates]);
 
   // Selection logic - runs once when hotspots are available (first visit)
   useEffect(() => {
@@ -212,8 +196,20 @@ export function useInitialViewState(
       return restoredViewport;
     }
 
-    // 1. URL coordinates (or expecting them): start with Japan overview (will animate to target)
-    if (urlCoordinates || expectingUrlCoordinates) {
+    // 1. URL coordinates: start right there, or at the Japan overview to fly in from a
+    //    token link. Expecting but not (validly) parsed: Japan overview, with no
+    //    hotspot flyTo (see targetViewState).
+    if (urlCoordinates && flyIn) {
+      return JAPAN_OVERVIEW_VIEW_STATE;
+    }
+    if (urlCoordinates) {
+      return {
+        latitude: urlCoordinates.latitude,
+        longitude: urlCoordinates.longitude,
+        zoom: urlCoordinates.zoom,
+      };
+    }
+    if (expectingUrlCoordinates) {
       return JAPAN_OVERVIEW_VIEW_STATE;
     }
 
@@ -225,7 +221,7 @@ export function useInitialViewState(
 
     // 3. First visit: start with Japan overview (will animate to hotspot)
     return JAPAN_OVERVIEW_VIEW_STATE;
-  }, [cachedHotspotId, urlCoordinates, expectingUrlCoordinates, restoredViewport]);
+  }, [cachedHotspotId, urlCoordinates, expectingUrlCoordinates, restoredViewport, flyIn]);
 
   // Compute target view state (where to flyTo, if animation needed)
   const targetViewState = useMemo((): ViewState | null => {

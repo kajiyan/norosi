@@ -1,0 +1,75 @@
+{
+  "page": {
+    "loading": "Loading token...",
+    "error": {
+      "title": "Error",
+      "body": "Failed to load token. Please try again."
+    },
+    "notFound": {
+      "title": "Token Not Found",
+      "body": "The token with ID {tokenId} could not be found.",
+      "back": "Back to Home"
+    },
+    "indexing": {
+      "title": "This beacon is rising.",
+      "body": "It's already on-chain. This page will fill in by itself in a moment.",
+      "status": "Checking again every few seconds",
+      "stalled": "This is taking longer than usual. Reload the page to check again."
+    }
+  },
+  "tree": {
+    "link": "Tree #{treeId}",
+    "aria": {
+      "index": "{index} of {max} max index in this tree"
+    }
+  },
+  "links": {
+    "map": "View on Map",
+    "history": "View Tree History",
+    "openSea": "View on OpenSea",
+    "aria": {
+      "nav": "Token actions"
+    }
+  },
+  "tokenInfo": {
+    "addToMetaMask": "Add to MetaMask",
+    "contractAddress": "Contract Address",
+    "tokenId": "Token ID",
+    "copied": {
+      "contractAddress": "Contract address copied.",
+      "tokenId": "Token ID copied."
+    },
+    "copyFailed": "Could not copy. Select the text and copy it manually.",
+    "aria": {
+      "section": "Token contract details",
+      "copyContractAddress": "Copy contract address",
+      "copyTokenId": "Copy token ID"
+    }
+  },
+  "metaMask": {
+    "added": "NFT added to MetaMask.",
+    "manualFallback": "Could not add the NFT to MetaMask. You can import it manually with the contract address and token ID below.",
+    "switchIncomplete": "The network switch has not completed. Make sure MetaMask is on {chain}, then try again.",
+    "addNetwork": "Add the {chain} network to MetaMask first, then try again.",
+    "requestPending": "MetaMask is already showing a request — open the extension to continue.",
+    "notOwned": "MetaMask can only import NFTs owned by its selected account. Switch accounts in MetaMask and try again.",
+    "ownershipUnverified": "MetaMask could not verify ownership. Check that it is on {chain} and try again."
+  },
+  "activity": {
+    "title": "Activity",
+    "loading": "Loading activity...",
+    "error": "Failed to load activity",
+    "empty": "No activity found",
+    "minted": "Minted",
+    "mintedTo": "to {address}",
+    "transferred": "Transferred"
+  },
+  "referredBy": {
+    "aria": {
+      "previous": "Previous",
+      "next": "Next",
+      "history": "View signal history",
+      "details": "View token details"
+    }
+  }
+}

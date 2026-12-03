@@ -22,6 +22,89 @@ function makeRetryFailure(status: 429 | 503): RetryableHttpClientFailure {
   };
 }
 
+describe('MintErrorDialog — PR1B-2b copyable incident on the generic path', () => {
+  const GENERIC_INCIDENT = {
+    source: 'server-body' as const,
+    id: '55555555-5555-4555-8555-555555555555',
+  };
+
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: jest.fn().mockResolvedValue(undefined) },
+      configurable: true,
+    });
+  });
+
+  it('renders a copyable incident ID for a non-retry failure and copies it on click', async () => {
+    render(
+      <MintErrorDialog
+        isOpen
+        onClose={jest.fn()}
+        errorMessage="boom"
+        incident={GENERIC_INCIDENT}
+      />,
+    );
+
+    expect(screen.getByText(`Server incident ID: ${GENERIC_INCIDENT.id}`)).toBeInTheDocument();
+
+    const copyButton = screen.getByRole('button', { name: /copy incident id/i });
+    await act(async () => {
+      fireEvent.click(copyButton);
+    });
+
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(GENERIC_INCIDENT.id);
+    expect(screen.getByText('Copied')).toBeInTheDocument();
+  });
+
+  it('shows BOTH incident IDs when the current failure differs from the retry-gate metadata', () => {
+    // Codex P2: stale provider retry metadata (cross-tab auth reconciliation)
+    // must never hide the CURRENT failure's ID — the user would copy an
+    // unrelated request's ID.
+    const retryFailure = makeRetryFailure(429);
+    render(
+      <MintErrorDialog
+        isOpen
+        onClose={jest.fn()}
+        errorMessage="boom"
+        onRetry={jest.fn()}
+        retryIssue={retryFailure}
+        incident={GENERIC_INCIDENT}
+      />,
+    );
+
+    // Both IDs visible WITH attribution so the user copies the right one.
+    expect(
+      screen.getByText(`Retry gate — Server incident ID: ${retryFailure.incident.id}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(`Current mint request — Server incident ID: ${GENERIC_INCIDENT.id}`),
+    ).toBeInTheDocument();
+    // Distinct accessible names for the two copy actions.
+    expect(
+      screen.getByRole('button', { name: 'Copy incident ID (Retry gate)' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Copy incident ID (Current mint request)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('renders the retry-gate incident only once when the current failure carries the same ID', () => {
+    const retryFailure = makeRetryFailure(429);
+    render(
+      <MintErrorDialog
+        isOpen
+        onClose={jest.fn()}
+        errorMessage="boom"
+        onRetry={jest.fn()}
+        retryIssue={retryFailure}
+        incident={retryFailure.incident}
+      />,
+    );
+
+    expect(screen.getAllByText(`Server incident ID: ${retryFailure.incident.id}`)).toHaveLength(1);
+  });
+});
+
 describe('MintErrorDialog', () => {
   it('shows a generic "Mint Failed" with only Close when there is no re-auth action', () => {
     render(<MintErrorDialog isOpen onClose={jest.fn()} errorMessage="boom" />);

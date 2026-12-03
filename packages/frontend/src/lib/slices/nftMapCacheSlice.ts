@@ -9,8 +9,6 @@ import {
   loadTokensFromIndexedDB,
   fetchTreeTokensForSelection,
   insertMintedToken,
-  insertTemporaryToken,
-  clearTokens,
 } from './nftMapSlice';
 import type { NFTMapState } from './nftMapSlice';
 
@@ -205,24 +203,6 @@ const nftMapCacheSlice = createSlice({
         if (!state.cachedTokenIds.includes(token.id)) {
           state.cachedTokenIds.push(token.id);
         }
-      })
-      // --- insertTemporaryToken: track cache metadata for temporary token ---
-      .addCase(insertTemporaryToken, (state, action) => {
-        const token = action.payload;
-        const now = Date.now();
-        state.tokenAccessTimestamps[token.id] = now;
-        state.tokenH3Cells[token.id] = {
-          r6: token.h3r6,
-          r8: token.h3r8,
-          r10: token.h3r10,
-          r12: token.h3r12,
-        };
-      })
-      // --- clearTokens: reset cache metadata ---
-      .addCase(clearTokens, (state) => {
-        state.cachedTokenIds = [];
-        state.tokenAccessTimestamps = {};
-        state.tokenH3Cells = {};
       })
       // --- performCacheCleanup.fulfilled: update cache metadata ---
       .addCase(performCacheCleanup.fulfilled, (state, action) => {

@@ -29,11 +29,6 @@ describe('Header — single-chain (recovery button beside AccountDropdown)', () 
     expect(screen.getByText('Connect Wallet')).toBeInTheDocument();
   });
 
-  it('hideWalletControls: すべてのウォレット UI を隠す（AccountDropdown も出さない）', () => {
-    render(<Header isConnected walletAddress="0x1234...5678" hideWalletControls />);
-    expect(screen.queryByRole('button', { name: 'Account menu' })).not.toBeInTheDocument();
-  });
-
   it('wrong network: 復帰ボタンを AccountDropdown と並置し（切断経路を保持）、クリックで onSwitchNetwork', async () => {
     const user = userEvent.setup();
     const onSwitchNetwork = jest.fn();
@@ -73,18 +68,5 @@ describe('Header — single-chain (recovery button beside AccountDropdown)', () 
     expect(switchButton).toBeDisabled();
     expect(switchButton).toHaveAttribute('aria-busy', 'true');
     expect(switchButton).toHaveTextContent('Switch');
-  });
-
-  it('wrong network でも hideWalletControls なら復帰ボタンを出さない（#169 条件 A）', () => {
-    render(
-      <Header
-        isConnected
-        walletAddress="0x1234...5678"
-        showWrongNetwork
-        onSwitchNetwork={jest.fn()}
-        hideWalletControls
-      />,
-    );
-    expect(screen.queryByRole('button', { name: 'Switch network' })).not.toBeInTheDocument();
   });
 });

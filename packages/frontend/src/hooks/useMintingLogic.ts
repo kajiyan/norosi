@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { useTranslations } from 'next-intl';
 import { useAccount, useWaitForTransactionReceipt, usePublicClient } from 'wagmi';
 import {
   ContractFunctionRevertedError,
@@ -9,12 +10,18 @@ import {
   type ReplacementReturnType,
 } from 'viem';
 import { useNorosi } from './useNorosi';
+import { dismissMetaMaskHandoff } from '@/lib/wallet/metaMaskHandoff';
 import { getFreshAuthStatusForUserAction } from '@/lib/auth/authStatusClient';
 import {
   getAuthSessionGeneration,
   invalidateAuthSessionIfCurrent,
 } from '@/lib/auth/authSessionFence';
-import { parseClientFailure, type RetryableHttpClientFailure } from '@/lib/api/retryIssue';
+import {
+  createClientIncidentId,
+  parseClientFailure,
+  type ClientFailureIncident,
+  type RetryableHttpClientFailure,
+} from '@/lib/api/retryIssue';
 import { useToast } from '@/components/ui/Toast';
 // Note: H3 verification removed - serverH3Values from API are used directly
 // because API normalizes coordinates before computing H3, and contract
@@ -22,9 +29,13 @@ import { useToast } from '@/components/ui/Toast';
 import { NOROSI_ABI, NOROSI_ADDRESS } from '@/contracts';
 import { parseSignatureResponse, formatZodError } from '@/lib/validation/apiSchemas';
 import { MintingError, type MintingErrorCode } from '@/lib/errors/MintingError';
+import {
+  createWalletResponseWatchdog,
+  type WalletRecoveryClient,
+  type WalletResponseWatchdog,
+} from '@/lib/mint/walletResponseRecovery';
 import { logger } from '@/lib/logger';
 import { tracker } from '@/lib/analytics';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
 import { getChainId } from '@/lib/chain/chainUtils';
 
 // Maximum retry attempts for recoverable errors (nonce mismatch, etc.)
@@ -59,6 +70,17 @@ interface MintingFormData {
 interface MintResult {
   success: boolean;
   hash?: `0x${string}`;
+  /**
+   * #349: true when the success was reconstructed from chain state after the
+   * wallet's response was lost. The hash arrived long after the click, so
+   * callers must NOT record this as click-to-broadcast submit latency.
+   */
+  recovered?: boolean;
+  /**
+   * PR1B-2b: incident/support ID for HTTP-backed failures. Modals surface it
+   * as a copyable ID so field reports can be matched to server logs.
+   */
+  incident?: ClientFailureIncident;
   error?: string;
   /** Structured failure code so callers can branch (e.g. show a re-auth affordance for AUTH_REQUIRED). */
   errorCode?: MintingErrorCode;
@@ -75,6 +97,20 @@ export type TransactionFailureKind =
   | 'replaced'
   | 'expired'
   | 'superseded';
+
+/**
+ * English sentence per failure kind for the analytics error_message. The UI shows
+ * Errors.transaction.<kind>, whose English must stay the same (tested).
+ */
+export const TRANSACTION_FAILURE_ANALYTICS_MESSAGES: Record<TransactionFailureKind, string> = {
+  reverted: 'The transaction was mined but reverted. The NFT was not minted.',
+  cancelled: 'The transaction was cancelled in your wallet. The NFT was not minted.',
+  expired:
+    'The transaction could not be confirmed before its mint authorization expired. It can no longer mint this NFT.',
+  superseded:
+    'The wallet nonce or location changed while the receipt was unavailable. Refresh before trying again.',
+  replaced: 'The mint transaction was replaced by another transaction. The NFT was not minted.',
+};
 
 export interface TransactionFailure {
   /** Hash originally returned by the wallet. */
@@ -118,6 +154,35 @@ function recordSignatureRetryIssue(issue: RetryableHttpClientFailure): void {
   ) {
     signatureRetryIssue = issue;
   }
+}
+
+const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/**
+ * PR1B-2b: resolve the incident/support ID for a failed HTTP response using
+ * the #343 precedence: `X-Request-Id` header → body `requestId` → client-minted
+ * UUID (the `source` tells support whether the ID exists in server logs).
+ * Never throws and never reads server-provided message text.
+ */
+function readResponseIncident(
+  response: Response,
+  body: { requestId?: unknown } | null,
+): ClientFailureIncident {
+  try {
+    const header = response.headers?.get?.('x-request-id');
+    if (typeof header === 'string' && UUID_V4_PATTERN.test(header.trim())) {
+      return { source: 'server-header', id: header.trim() };
+    }
+    const fromBody = body?.requestId;
+    if (typeof fromBody === 'string' && UUID_V4_PATTERN.test(fromBody.trim())) {
+      return { source: 'server-body', id: fromBody.trim() };
+    }
+  } catch {
+    // A diagnostic ID must never turn failure handling into a failure.
+  }
+  // Guarded generator (Codex P2): falls back safely where crypto.randomUUID
+  // is absent or throwing (older Safari / non-secure dev contexts).
+  return { source: 'client', id: createClientIncidentId() };
 }
 
 function encodeTokenIdFromScaledCoordinates(latitude: bigint, longitude: bigint): bigint {
@@ -177,18 +242,26 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
   const isConnectedRef = useRef(isConnected);
   addressRef.current = address;
   isConnectedRef.current = isConnected;
-  // Experiment #169: pass the research condition so the signature server can sign a
-  // static (colorIndex 13) NFT for condition B (staging only).
-  const { condition: experimentCondition } = useExperimentCondition();
-  const { signedMint, signedMintWithChain, checkTokenExists, verifyNonce, isPending, error } =
-    useNorosi();
+  const {
+    signedMint,
+    signedMintWithChain,
+    checkTokenExists,
+    verifyNonce,
+    isPending,
+    error,
+    reset: resetWalletWrite,
+  } = useNorosi();
   const { addToast } = useToast();
+  // Toasts and the copy the modals show (result.error, transactionFailure/StatusUnknown.message)
+  // are translated here, by code or kind. MintingError.userMessage and the analytics
+  // error_message stay English.
+  const t = useTranslations('Errors');
   // Receipt tracking must stay on the transaction's deploy chain even if the user
   // switches the connected wallet to another chain after broadcasting.
   const targetChainId = getChainId();
   const publicClient = usePublicClient({ chainId: targetChainId });
   const [loadingStage, setLoadingStage] = useState<
-    'idle' | 'weather' | 'signature' | 'transaction' | 'confirming'
+    'idle' | 'weather' | 'signature' | 'transaction' | 'verifying' | 'confirming'
   >('idle');
 
   // Pending transaction tracking to prevent double-submit
@@ -207,6 +280,18 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
     useState<TransactionStatusUnknown | null>(null);
   const isMintingRef = useRef(false);
   const txStartTimeRef = useRef<number | null>(null);
+  // #349: watchdog for the pre-hash window (wallet handoff → tx-hash response).
+  // Held in a ref so unmount and every handleMint exit path can drop its
+  // timer + visibilitychange listener.
+  const walletResponseWatchdogRef = useRef<WalletResponseWatchdog | null>(null);
+
+  useEffect(
+    () => () => {
+      walletResponseWatchdogRef.current?.cancel();
+      walletResponseWatchdogRef.current = null;
+    },
+    [],
+  );
 
   const completeTransactionSuccess = useCallback(
     (originalHash: `0x${string}`, transactionHash: `0x${string}`) => {
@@ -227,6 +312,9 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
       unknownNotifiedHashRef.current = null;
       isMintingRef.current = false;
       setLoadingStage('idle');
+      // #349 recovery lands here without the wallet's own answer: the mobile "Open MetaMask"
+      // card for that request is over too.
+      dismissMetaMaskHandoff();
 
       const duration = txStartTimeRef.current ? Date.now() - txStartTimeRef.current : 0;
       txStartTimeRef.current = null;
@@ -244,16 +332,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
         return;
       }
 
-      const message =
-        kind === 'reverted'
-          ? 'The transaction was mined but reverted. The NFT was not minted.'
-          : kind === 'cancelled'
-            ? 'The transaction was cancelled in your wallet. The NFT was not minted.'
-            : kind === 'expired'
-              ? 'The transaction could not be confirmed before its mint authorization expired. It can no longer mint this NFT.'
-              : kind === 'superseded'
-                ? 'The wallet nonce or location changed while the receipt was unavailable. Refresh before trying again.'
-                : 'The mint transaction was replaced by another transaction. The NFT was not minted.';
+      const message = t(`transaction.${kind}`);
 
       settledOriginalHashRef.current = originalHash;
       pendingTxHashRef.current = null;
@@ -283,7 +362,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
               : kind === 'expired'
                 ? 'TIMEOUT'
                 : 'UNKNOWN_ERROR',
-          error_message: message,
+          error_message: TRANSACTION_FAILURE_ANALYTICS_MESSAGES[kind],
           mint_type: type === 'chain' ? 'relay' : 'new',
         });
       }
@@ -293,7 +372,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
         duration: 10000,
       });
     },
-    [addToast, type],
+    [addToast, t, type],
   );
 
   const handleTransactionReplaced = useCallback(
@@ -390,8 +469,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
     (hash: `0x${string}`, reason: TransactionStatusUnknown['reason']) => {
       if (pendingTxHashRef.current !== hash || settledOriginalHashRef.current === hash) return;
 
-      const message =
-        'The transaction status could not be confirmed. Do not submit it again yet; check your wallet and retry the status check.';
+      const message = t('transaction.statusUnknown');
       setTransactionStatusUnknown({ hash, reason, message });
       if (unknownNotifiedHashRef.current !== hash) {
         unknownNotifiedHashRef.current = hash;
@@ -402,7 +480,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
         addToast({ type: 'warning', message, duration: 15000 });
       }
     },
-    [addToast],
+    [addToast, t],
   );
 
   /**
@@ -586,16 +664,11 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
     if (!pendingTxHash) return;
 
     const timer = setTimeout(() => {
-      addToast({
-        type: 'warning',
-        message:
-          'Transaction is taking longer than expected. You can check the status in your wallet.',
-        duration: 15000,
-      });
+      addToast({ type: 'warning', message: t('transaction.slow'), duration: 15000 });
     }, TX_TIMEOUT_WARNING_MS);
 
     return () => clearTimeout(timer);
-  }, [pendingTxHash, addToast]);
+  }, [pendingTxHash, addToast, t]);
 
   // After 30 seconds perform only a read-only reconciliation. The previous code
   // collapsed every getTransaction RPC error into "not broadcast" and unlocked the
@@ -658,27 +731,18 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
     isStillValid?: () => boolean,
   ): Promise<MintResult | undefined> => {
     if (!address) {
-      addToast({
-        type: 'error',
-        message: 'Please connect your wallet first',
-      });
+      addToast({ type: 'error', message: t('wallet.connectFirst') });
       return;
     }
 
     // Guard: Prevent double-submit while a transaction is pending
     if (pendingTxHash || isMintingRef.current) {
-      addToast({
-        type: 'warning',
-        message: 'A minting transaction is already in progress',
-      });
-      return { success: false, error: 'Transaction already pending' };
+      addToast({ type: 'warning', message: t('mint.inProgress') });
+      return { success: false, error: t('mint.alreadyPending') };
     }
 
     if (type === 'chain' && !formData.refTokenId?.trim()) {
-      addToast({
-        type: 'error',
-        message: 'Please enter a reference token ID',
-      });
+      addToast({ type: 'error', message: t('mint.missingReference') });
       return;
     }
 
@@ -687,7 +751,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
       if (Date.now() < activeSignatureGate.retry.retryAtClientMs) {
         return {
           success: false,
-          error: activeSignatureGate.message,
+          error: t('retry.signature'),
           errorCode: 'API_ERROR',
           retryIssue: activeSignatureGate,
         };
@@ -717,7 +781,7 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
     setTransactionStatusUnknown(null);
 
     // Callers with a dialog/submit epoch provide isStillValid. The wallet check is mandatory
-    // and internal so the non-dialog NorosiMint entry is protected too.
+    // and internal so a caller that omits isStillValid is protected too.
     const cancelIfStale = (): MintResult | null => {
       const currentAddress = addressRef.current;
       const walletChanged =
@@ -791,14 +855,12 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
               text: formData.text,
               refAddresses: [NOROSI_ADDRESS],
               refTokenIds: [formData.refTokenId!],
-              experimentCondition: experimentCondition ?? undefined,
             }
           : {
               address,
               latitude: formData.latitude,
               longitude: formData.longitude,
               text: formData.text,
-              experimentCondition: experimentCondition ?? undefined,
             };
 
       // Retry loop for signature-related errors (e.g., stale nonce)
@@ -830,14 +892,32 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
           });
 
           // JWT is in httpOnly cookie, sent automatically by browser for same-origin requests
-          const response = await fetch('/api/signature', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(requestBody),
-            signal, // Allow cancellation from caller
-          });
+          let response: Response;
+          try {
+            response = await fetch('/api/signature', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(requestBody),
+              signal, // Allow cancellation from caller
+            });
+          } catch (fetchError) {
+            // Cancellation must stay the silent AbortError path (outer catch).
+            if (fetchError instanceof Error && fetchError.name === 'AbortError') {
+              throw fetchError;
+            }
+            // PR1B-2b (Codex P2): a response-less failure (offline, DNS/TLS)
+            // still gets a client-minted incident so every signature-API
+            // failure carries a copyable ID, matching the runbook contract.
+            throw new MintingError(
+              'NETWORK_ERROR',
+              'Network error. Please check your connection.',
+              fetchError,
+              undefined,
+              { source: 'client', id: createClientIncidentId() },
+            );
+          }
 
           if (!response.ok) {
             // Branch on STATUS before parsing the body: a 401/429 must be classified
@@ -848,9 +928,29 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
             if (response.status === 401) {
               // Authoritative: the server rejected the auth cookie/JWT (the best-supported
               // path behind the observed error). Surface a re-auth prompt, NOT "Invalid input".
+              // PR1B-2b: the body is parsed ONLY to retain the incident ID — the
+              // classification stays status-based, so an empty/non-JSON body
+              // (or a Response without .json at all) still yields AUTH_REQUIRED
+              // exactly as before. Promise.resolve().then() absorbs a
+              // SYNCHRONOUS throw from a malformed response object, and the
+              // bounded race (Codex P2) guarantees a stalled body stream can
+              // never block the 401 classification indefinitely.
+              let authBodyReadTimer: ReturnType<typeof setTimeout> | null = null;
+              const authFailureBody = (await Promise.race([
+                Promise.resolve()
+                  .then(() => response.json())
+                  .catch(() => null),
+                new Promise<null>((resolve) => {
+                  authBodyReadTimer = setTimeout(() => resolve(null), 2_000);
+                }),
+              ])) as { requestId?: unknown } | null;
+              if (authBodyReadTimer !== null) clearTimeout(authBodyReadTimer);
               throw new MintingError(
                 'AUTH_REQUIRED',
                 'Authentication required. Please reconnect your wallet.',
+                undefined,
+                undefined,
+                readResponseIncident(response, authFailureBody),
               );
             }
 
@@ -866,7 +966,13 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
                 recordSignatureRetryIssue(failure);
                 retryIssueForResult = failure;
                 retryErrorCode = 'API_ERROR';
-                throw new MintingError('API_ERROR', failure.message);
+                throw new MintingError(
+                  'API_ERROR',
+                  failure.message,
+                  undefined,
+                  undefined,
+                  failure.incident,
+                );
               }
             }
 
@@ -878,29 +984,62 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
             const errorData = (await response.json().catch(() => null)) as {
               message?: string;
               details?: unknown;
+              requestId?: unknown;
             } | null;
+            // PR1B-2b: retain the incident ID for 400/5xx too — previously the
+            // body's requestId was discarded on every non-429 failure.
+            const failureIncident = readResponseIncident(response, errorData);
 
             // Show validation details if available
             if (errorData?.details && Array.isArray(errorData.details)) {
               throw new MintingError(
                 'VALIDATION_ERROR',
                 `${errorData.message || 'Validation failed'}: ${errorData.details.join(', ')}`,
+                undefined,
+                undefined,
+                failureIncident,
               );
             }
 
-            throw new MintingError('API_ERROR', errorData?.message || 'Weather computation failed');
+            throw new MintingError(
+              'API_ERROR',
+              errorData?.message || 'Weather computation failed',
+              undefined,
+              undefined,
+              failureIncident,
+            );
           }
 
           setLoadingStage('signature');
 
-          // Parse and validate response with Zod
-          const responseData = await response.json();
+          // Parse and validate response with Zod. PR1B-2b (Codex P2): a 2xx
+          // whose body is truncated/non-JSON must still carry an incident —
+          // resolved from the response headers (or client-minted) since the
+          // body is unreadable by definition here.
+          let responseData: unknown;
+          try {
+            responseData = await response.json();
+          } catch {
+            throw new MintingError(
+              'API_ERROR',
+              'Malformed signature response body',
+              undefined,
+              undefined,
+              readResponseIncident(response, null),
+            );
+          }
           const parseResult = parseSignatureResponse(responseData);
 
           if (!parseResult.success) {
+            // PR1B-2b: keep the incident from the raw 2xx body (a schema-invalid
+            // success during version skew still carries the route requestId).
+            // The Zod issue paths already travel in the message via formatZodError.
             throw new MintingError(
               'VALIDATION_ERROR',
               `Invalid API response: ${formatZodError(parseResult.error)}`,
+              undefined,
+              undefined,
+              readResponseIncident(response, responseData as { requestId?: unknown } | null),
             );
           }
 
@@ -1005,9 +1144,29 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
             signature,
           };
 
+          // #349: best-effort chain-head capture for the response-loss log scan.
+          // Runs BEFORE the pre-handoff stale check inside the loop so no await
+          // ever sits between that check and the wallet handoff. On failure no
+          // watchdog is created (status-quo behavior) — it never blocks the mint.
+          let handoffStartBlock: bigint | null = null;
+          try {
+            handoffStartBlock = (await publicClient?.getBlockNumber()) ?? null;
+          } catch {
+            handoffStartBlock = null;
+          }
+
           // RPC retry loop - handles transient RPC errors without fetching new signature
           let txHash: `0x${string}` | undefined;
           let lastRpcError: MintingError | null = null;
+          let responseWatchdog: WalletResponseWatchdog | null = null;
+          // #349 (Codex P2): once the watchdog settles this attempt, a write
+          // promise still stalled in its pre-wallet phase (simulation / fee
+          // estimation) must never reach the wallet. useNorosi re-checks
+          // isStillValid immediately before writeContractAsync, so flipping
+          // this flag closes that boundary through the existing fence.
+          let watchdogSettledAttempt = false;
+          const writeStillValid = () =>
+            !watchdogSettledAttempt && (isStillValid ? isStillValid() : true);
 
           for (let rpcAttempt = 0; rpcAttempt <= MAX_RPC_RETRIES; rpcAttempt++) {
             try {
@@ -1026,17 +1185,125 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
                 if (stale) return stale;
               }
 
-              txHash =
+              // #349: TanStack mutations cannot be aborted and the MetaMask SDK
+              // never re-delivers a lost tx-hash response (metamask-sdk#979), so
+              // this write can hang forever. Race it against an on-chain watchdog
+              // that settles ONLY on definitive proof (safe-block minted / can
+              // never mint). Nothing is ever re-sent; a late wallet settlement
+              // is consumed by the inline handlers so it can neither corrupt
+              // state nor become an unhandled rejection.
+              // No start block (vanishingly rare) → no watchdog: a scan
+              // anchored to a moving head could miss the mint forever after a
+              // long suspension (Codex P1). Status-quo behavior instead.
+              if (!responseWatchdog && publicClient && handoffStartBlock !== null) {
+                walletResponseWatchdogRef.current?.cancel();
+                // Cast: viem's generic PublicClient surface structurally satisfies
+                // the narrow read-only subset the recovery module declares.
+                const watchdog = createWalletResponseWatchdog({
+                  client: publicClient as unknown as WalletRecoveryClient,
+                  contractAddress: NOROSI_ADDRESS as `0x${string}`,
+                  abi: NOROSI_ABI,
+                  facts: {
+                    recipient: address,
+                    expectedNonce: BigInt(signatureNonce),
+                    deadline: BigInt(signatureDeadline),
+                    tokenId: encodeTokenIdFromScaledCoordinates(
+                      BigInt(scaledLatitude),
+                      BigInt(scaledLongitude),
+                    ),
+                    signature: signature as `0x${string}`,
+                    startBlock: handoffStartBlock,
+                  },
+                  onVerifying: () => {
+                    if (walletResponseWatchdogRef.current === watchdog) {
+                      setLoadingStage('verifying');
+                    }
+                  },
+                });
+                responseWatchdog = watchdog;
+                walletResponseWatchdogRef.current = watchdog;
+              }
+
+              const writePromise =
                 type === 'chain'
-                  ? await signedMintWithChain(
+                  ? signedMintWithChain(
                       {
                         ...baseMintData,
                         refAddresses: [NOROSI_ADDRESS] as `0x${string}`[],
                         refTokenIds: [BigInt(formData.refTokenId!)],
                       },
-                      isStillValid,
+                      writeStillValid,
                     )
-                  : await signedMint(baseMintData, isStillValid);
+                  : signedMint(baseMintData, writeStillValid);
+
+              const raced = await Promise.race([
+                writePromise.then(
+                  (hash) => ({ kind: 'wallet' as const, hash }),
+                  (error: unknown) => ({ kind: 'walletError' as const, error }),
+                ),
+                ...(responseWatchdog
+                  ? [
+                      responseWatchdog.outcome.then((outcome) => ({
+                        kind: 'watchdog' as const,
+                        outcome,
+                      })),
+                    ]
+                  : []),
+              ]);
+
+              if (raced.kind === 'walletError') {
+                // Keep the watchdog alive: an rpc-recoverable rejection retries
+                // the same signed payload, and the facts are unchanged.
+                throw raced.error;
+              }
+
+              if (raced.kind === 'watchdog') {
+                // Close the wallet-write boundary for the losing write promise
+                // BEFORE surfacing the outcome (Codex P2).
+                watchdogSettledAttempt = true;
+                responseWatchdog?.cancel();
+                walletResponseWatchdogRef.current = null;
+                // The write mutation never settles when its response was lost,
+                // and a caller gating its input/button on the raw
+                // `isPending` would stay locked. reset() detaches the stuck observer (back to
+                // idle) without touching the in-flight wallet request.
+                resetWalletWrite?.();
+                if (raced.outcome.kind === 'minted') {
+                  // The watchdog's proof is TERMINAL: ownerOf === recipient at a
+                  // safe block + the exact mint Transfer log + this payload's
+                  // signature in the calldata. Do NOT route the hash through the
+                  // receipt pipeline — for a landed mint the superseded checks in
+                  // inspectSubmittedMintState (nonce advanced, token owned) are
+                  // always true, so a transient receipt RPC failure would demote
+                  // this proven success to a failure. Settle success directly,
+                  // once; pendingTxHash STATE stays unset so no receipt watcher
+                  // or reconcile timer ever arms for this hash.
+                  const recoveredHash = raced.outcome.transactionHash;
+                  logger.warn('Mint', 'Recovered lost wallet response from chain state', {
+                    transactionHash: recoveredHash,
+                  });
+                  pendingTxHashRef.current = recoveredHash;
+                  completeTransactionSuccess(recoveredHash, recoveredHash);
+                  return {
+                    success: true,
+                    hash: recoveredHash,
+                    recovered: true,
+                    computedColorIndex: { id: computedColorIndex, source: colorIndexSource },
+                    computedElevation: { value: elevation, source: elevationSource },
+                  };
+                }
+                throw new MintingError(
+                  'WALLET_RESPONSE_LOST',
+                  raced.outcome.state === 'expired'
+                    ? 'Wallet response lost and the signature deadline passed unminted'
+                    : 'Wallet response lost and the signed authorization was superseded on-chain',
+                  { state: raced.outcome.state },
+                );
+              }
+
+              txHash = raced.hash;
+              responseWatchdog?.cancel();
+              walletResponseWatchdogRef.current = null;
 
               // Success - break out of RPC retry loop
               break;
@@ -1144,8 +1411,8 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
       }
 
       // 系統的な網: どの経路のエラーであれ、送信コンテキストまたはlive walletが
-      // 既に失効しているならユーザーに見せる意味がない。NorosiMintは外部
-      // isStillValidを渡さないため、ここでも内部wallet guardを必ず通す。
+      // 既に失効しているならユーザーに見せる意味がない。外部 isStillValid を
+      // 渡さない呼び出し元に備え、ここでも内部wallet guardを必ず通す。
       {
         const stale = cancelIfStale();
         if (stale) return stale;
@@ -1161,15 +1428,22 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
         if (!invalidateAuthSessionIfCurrent(authGenerationForRejection)) {
           return { success: false, cancelled: true };
         }
-        return { success: false, error: mintingError.userMessage, errorCode: mintingError.code };
+        return {
+          success: false,
+          error: t(`minting.${mintingError.code}`),
+          errorCode: mintingError.code,
+          incident: mintingError.incident,
+        };
       }
 
       if (retryIssueForResult && retryErrorCode) {
         return {
           success: false,
-          error: retryIssueForResult.message,
+          // retryIssue.message stays the English it was parsed with (logs); this is the copy.
+          error: t(retryErrorCode === 'AUTH_UNAVAILABLE' ? 'retry.authStatus' : 'retry.signature'),
           errorCode: retryErrorCode,
           retryIssue: retryIssueForResult,
+          incident: retryIssueForResult.incident,
         };
       }
 
@@ -1183,57 +1457,48 @@ export const useMintingLogic = ({ type }: UseMintingLogicProps) => {
       }
 
       // Show toast based on error type
+      const userMessage = t(`minting.${mintingError.code}`);
       if (mintingError.isUserRejection) {
         addToast({
           type: 'info',
-          message: mintingError.userMessage,
+          message: userMessage,
         });
       } else if (mintingError.isSecurityError) {
         addToast({
           type: 'error',
-          message: mintingError.userMessage,
+          message: userMessage,
           duration: 10000,
         });
       } else if (mintingError.isRetryable) {
         addToast({
           type: 'warning',
-          message: mintingError.userMessage,
+          message: userMessage,
           duration: 8000,
         });
       } else {
         addToast({
           type: 'error',
-          message: mintingError.userMessage,
+          message: userMessage,
         });
       }
 
       return {
         success: false,
-        error: mintingError.userMessage,
+        error: userMessage,
         errorCode: mintingError.code,
+        incident: mintingError.incident,
       };
-    }
-  };
-
-  const getLoadingMessage = () => {
-    switch (loadingStage) {
-      case 'weather':
-        return 'Computing weather conditions...';
-      case 'signature':
-        return 'Generating cryptographic signature...';
-      case 'transaction':
-        return 'Confirm in wallet...';
-      case 'confirming':
-        return 'Confirming transaction...';
-      default:
-        return 'Processing...';
+    } finally {
+      // #349: the watchdog holds a timer + visibilitychange listener; every
+      // exit path (success, recovered success, cancel, throw) must drop it.
+      walletResponseWatchdogRef.current?.cancel();
+      walletResponseWatchdogRef.current = null;
     }
   };
 
   return {
     handleMint,
     loadingStage,
-    getLoadingMessage,
     isPending,
     // The replacement-aware, chain-pinned watcher above is the sole receipt
     // authority. useNorosi intentionally performs no second receipt query.

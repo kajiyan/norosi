@@ -14,6 +14,8 @@
  */
 import React from 'react';
 import { render, screen, renderHook, act, fireEvent, waitFor } from '@testing-library/react';
+import { NextIntlClientProvider } from 'next-intl';
+import { clientMessages } from '@/i18n/messages';
 
 const getFreshAuthStatusMock = jest.fn();
 const seedAuthenticatedMock = jest.fn();
@@ -57,6 +59,13 @@ const signMessageAsyncMock = jest.fn();
 jest.mock('wagmi', () => ({
   useAccount: () => useAccountMock(),
   useSignMessage: () => ({ signMessageAsync: signMessageAsyncMock }),
+}));
+const dismissMetaMaskHandoffMock = jest.fn();
+const retryMetaMaskHandoffMock = jest.fn();
+jest.mock('@/lib/wallet/metaMaskHandoff', () => ({
+  beginMetaMaskRequest: () => 1,
+  dismissMetaMaskHandoff: () => dismissMetaMaskHandoffMock(),
+  retryMetaMaskHandoff: (token?: number) => retryMetaMaskHandoffMock(token),
 }));
 
 import { AuthProvider, useAuth } from '../AuthProvider';
@@ -715,6 +724,212 @@ describe('AuthProvider', () => {
       ).toBe(false);
     });
 
+    it('an invalidated attempt (account change) also dismisses the MetaMask handoff card', async () => {
+      const signing = deferred<string>();
+      signMessageAsyncMock.mockReturnValue(signing.promise);
+      mockAuthFetch(Date.now() + 3_600_000, Date.now());
+
+      const { result, rerender } = renderHook(() => useAuth(), { wrapper });
+      act(() => {
+        void result.current.authenticate();
+      });
+      await waitFor(() => expect(signMessageAsyncMock).toHaveBeenCalledTimes(1));
+      dismissMetaMaskHandoffMock.mockClear();
+
+      useAccountMock.mockReturnValue({ address: OTHER_ADDR, isConnected: true });
+      rerender();
+      expect(dismissMetaMaskHandoffMock).toHaveBeenCalled();
+    });
+
+    it('cancelAuthentication() releases the waiting caller but keeps the request: the next authenticate() waits on the same prompt and its signature signs in', async () => {
+      const signing = deferred<string>();
+      signMessageAsyncMock.mockReturnValue(signing.promise);
+      mockAuthFetch(Date.now() + 3_600_000, Date.now());
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      let first!: Promise<boolean>;
+      act(() => {
+        first = result.current.authenticate();
+      });
+      await waitFor(() => expect(signMessageAsyncMock).toHaveBeenCalledTimes(1));
+      expect(result.current.isAuthenticating).toBe(true);
+
+      // The wallet has not answered (dropped mobile deep link); the user leaves the form.
+      await act(async () => {
+        result.current.cancelAuthentication();
+        await expect(first).resolves.toBe(false);
+      });
+      expect(result.current.isAuthenticating).toBe(true); // the prompt is still pending
+      expect(dismissMetaMaskHandoffMock).not.toHaveBeenCalled(); // the card still has a request to open
+
+      // Reopen + submit: no second wallet prompt, the same request is awaited, and the
+      // submit tap re-fires that request's own deep link.
+      let second!: Promise<boolean>;
+      act(() => {
+        second = result.current.authenticate();
+      });
+      expect(signMessageAsyncMock).toHaveBeenCalledTimes(1);
+      expect(retryMetaMaskHandoffMock).toHaveBeenCalledWith(1);
+
+      await act(async () => {
+        signing.resolve('0xsignature');
+        await expect(second).resolves.toBe(true);
+      });
+      const requestedUrls = (global.fetch as jest.Mock).mock.calls.map((call) => String(call[0]));
+      expect(requestedUrls.filter((url) => url.includes('/api/auth/verify'))).toHaveLength(1);
+      expect(seedAuthenticatedMock).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(result.current.isAuthenticated).toBe(true));
+      expect(result.current.isAuthenticating).toBe(false);
+      expect(dismissMetaMaskHandoffMock).toHaveBeenCalled(); // answered ⇒ card over
+    });
+
+    it('cancelAuthentication() before the wallet is asked (nonce in flight) abandons the attempt: no prompt after the form is gone', async () => {
+      const nonce = deferred<{ ok: boolean; json: () => Promise<{ nonce: string }> }>();
+      global.fetch = jest.fn(async (url: unknown) => {
+        if (String(url).includes('/api/auth/nonce')) return nonce.promise;
+        return { ok: true, json: async () => ({}) };
+      }) as never;
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      let authPromise!: Promise<boolean>;
+      act(() => {
+        authPromise = result.current.authenticate();
+      });
+      expect(result.current.isAuthenticating).toBe(true);
+
+      await act(async () => {
+        result.current.cancelAuthentication();
+        await expect(authPromise).resolves.toBe(false);
+      });
+      expect(result.current.isAuthenticating).toBe(false);
+
+      await act(async () => {
+        nonce.resolve({ ok: true, json: async () => ({ nonce: 'nonce-1' }) });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(signMessageAsyncMock).not.toHaveBeenCalled();
+    });
+
+    it('cancelAuthentication() releases EVERY caller waiting on the same prompt', async () => {
+      const signing = deferred<string>();
+      signMessageAsyncMock.mockReturnValue(signing.promise);
+      mockAuthFetch(Date.now() + 3_600_000, Date.now());
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      let first!: Promise<boolean>;
+      act(() => {
+        first = result.current.authenticate();
+      });
+      await waitFor(() => expect(signMessageAsyncMock).toHaveBeenCalledTimes(1));
+      let second!: Promise<boolean>;
+      act(() => {
+        second = result.current.authenticate(); // same wallet, same attempt
+      });
+
+      await act(async () => {
+        result.current.cancelAuthentication();
+        await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+      });
+      expect(signMessageAsyncMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a parked request expires on its own at the nonce TTL: isAuthenticating clears and its card goes', async () => {
+      jest.useFakeTimers();
+      const signing = deferred<string>();
+      signMessageAsyncMock.mockReturnValue(signing.promise);
+      mockAuthFetch(Date.now() + 3_600_000, Date.now());
+
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      let first!: Promise<boolean>;
+      act(() => {
+        first = result.current.authenticate();
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(signMessageAsyncMock).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        result.current.cancelAuthentication();
+        await expect(first).resolves.toBe(false);
+      });
+      expect(result.current.isAuthenticating).toBe(true);
+      dismissMetaMaskHandoffMock.mockClear();
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+      });
+      expect(result.current.isAuthenticating).toBe(false);
+      expect(dismissMetaMaskHandoffMock).toHaveBeenCalled();
+
+      // The expired prompt's late signature is fenced; a new authenticate() asks afresh.
+      signMessageAsyncMock.mockReturnValue(deferred<string>().promise);
+      act(() => {
+        void result.current.authenticate();
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0);
+      });
+      expect(signMessageAsyncMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('a parked request older than the nonce TTL is replaced by a fresh one, and its late signature is fenced', async () => {
+      let now = 1_700_000_000_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        const firstSigning = deferred<string>();
+        const secondSigning = deferred<string>();
+        signMessageAsyncMock
+          .mockReturnValueOnce(firstSigning.promise)
+          .mockReturnValueOnce(secondSigning.promise);
+        mockAuthFetch(now + 3_600_000, now);
+
+        const { result } = renderHook(() => useAuth(), { wrapper });
+        let first!: Promise<boolean>;
+        act(() => {
+          first = result.current.authenticate();
+        });
+        await waitFor(() => expect(signMessageAsyncMock).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          result.current.cancelAuthentication();
+          await expect(first).resolves.toBe(false);
+        });
+
+        now += 5 * 60 * 1000 + 1; // past the nonce TTL
+        let second!: Promise<boolean>;
+        act(() => {
+          second = result.current.authenticate();
+        });
+        await waitFor(() => expect(signMessageAsyncMock).toHaveBeenCalledTimes(2));
+
+        // The stale prompt's answer must not verify; the fresh one signs in.
+        await act(async () => {
+          firstSigning.resolve('0xstale');
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+        let verifyCalls = (global.fetch as jest.Mock).mock.calls.filter((call) =>
+          String(call[0]).includes('/api/auth/verify'),
+        );
+        expect(verifyCalls).toHaveLength(0);
+
+        await act(async () => {
+          secondSigning.resolve('0xfresh');
+          await expect(second).resolves.toBe(true);
+        });
+        verifyCalls = (global.fetch as jest.Mock).mock.calls.filter((call) =>
+          String(call[0]).includes('/api/auth/verify'),
+        );
+        expect(verifyCalls).toHaveLength(1);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
     it('discards a successful A verify that resolves after the account changed to B', async () => {
       const verify = deferred<{
         ok: boolean;
@@ -968,7 +1183,8 @@ describe('AuthProvider', () => {
         second = result.current.authenticate();
       });
 
-      expect(second).toBe(first);
+      // Each caller gets its own (releasable) promise, but they wait on ONE attempt: a single
+      // nonce fetch, a single wallet prompt, a single verify, and both resolve together.
       await act(async () => {
         await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
       });
@@ -1368,5 +1584,100 @@ describe('AuthProvider', () => {
         message: expect.stringContaining('could not be confirmed'),
       }),
     );
+  });
+
+  describe('in Japanese (#50 PR9)', () => {
+    const jaMessages = clientMessages('ja');
+    const jaWrapper = ({ children }: { children: React.ReactNode }) => (
+      <NextIntlClientProvider locale="ja" messages={jaMessages}>
+        <AuthProvider>{children}</AuthProvider>
+      </NextIntlClientProvider>
+    );
+
+    it('toasts its own sentence instead of the raw wallet error, which stays in English state', async () => {
+      mockAuthFetch(Date.now() + 3_600_000, Date.now());
+      signMessageAsyncMock.mockRejectedValueOnce(new Error('User rejected the request.'));
+      const { result } = renderHook(() => useAuth(), { wrapper: jaWrapper });
+
+      await act(async () => {
+        await expect(result.current.authenticate()).resolves.toBe(false);
+      });
+
+      expect(addToastMock).toHaveBeenCalledWith({
+        type: 'error',
+        message: '認証できませんでした。もう一度お試しください。',
+        duration: 8000,
+      });
+      expect(result.current.error).toBe('User rejected the request.');
+    });
+
+    it('names the failed step when the nonce cannot be fetched', async () => {
+      global.fetch = jest.fn(async () => ({
+        ok: false,
+        status: 500,
+        json: async () => ({}),
+      })) as never;
+      const { result } = renderHook(() => useAuth(), { wrapper: jaWrapper });
+
+      await act(async () => {
+        await expect(result.current.authenticate()).resolves.toBe(false);
+      });
+
+      expect(addToastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '認証を始められませんでした。しばらくしてから、もう一度お試しください。',
+        }),
+      );
+      expect(result.current.error).toBe('Failed to get nonce');
+    });
+
+    // #50 PR9b: the toast copy follows the verify response `code`; English keeps the message.
+    const expiredNonceFetch = () => {
+      global.fetch = jest.fn(async (url: unknown) => {
+        if (String(url).includes('/api/auth/nonce')) {
+          return { ok: true, json: async () => ({ nonce: 'nonce-1' }) };
+        }
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({
+            error: 'NONCE_INVALID',
+            message: 'Nonce expired',
+            code: 'NONCE_EXPIRED',
+          }),
+        };
+      }) as never;
+    };
+
+    it('says the signing window passed when verify answers NONCE_EXPIRED', async () => {
+      expiredNonceFetch();
+      const { result } = renderHook(() => useAuth(), { wrapper: jaWrapper });
+
+      await act(async () => {
+        await expect(result.current.authenticate()).resolves.toBe(false);
+      });
+
+      expect(addToastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: '署名の受付時間が過ぎたため、認証できませんでした。もう一度お試しください。',
+        }),
+      );
+      expect(result.current.error).toBe('Nonce expired');
+    });
+
+    it('keeps the English toast byte-identical for the same response', async () => {
+      expiredNonceFetch();
+      const { result } = renderHook(() => useAuth(), { wrapper });
+
+      await act(async () => {
+        await expect(result.current.authenticate()).resolves.toBe(false);
+      });
+
+      expect(addToastMock).toHaveBeenCalledWith({
+        type: 'error',
+        message: 'Authentication failed: Nonce expired',
+        duration: 8000,
+      });
+    });
   });
 });

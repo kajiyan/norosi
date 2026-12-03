@@ -3,6 +3,9 @@ import {
   wrapAndMap,
   stripAutoBreaksFromRendered,
   segmentGraphemesForGrid,
+  countNewlines,
+  deleteCellBeforeUtf16,
+  deleteCellAtUtf16,
 } from './genkouyoushiText';
 
 /**
@@ -85,31 +88,6 @@ export const buildIosWrapMapsUtf16 = (
   }
 
   return { renderedText, manualToRenderedUtf16, renderedToManualUtf16 };
-};
-
-/**
- * idle 削除（collapsed caret）が auto-break（列境界の人工改行）に隣接しているか。
- * この削除を native に委譲すると人工改行そのものだけが消え、snapshot diff では
- * manual 不変 → reconcile が改行を書き戻して「キーが無反応」になる。
- * この場合は手動削除経路（W5 の UTF-16 セル削除）で処理する必要がある。
- * 範囲選択の削除は diff が manual 範囲へ正しく写像するため対象外。
- */
-export const isCollapsedDeletionAtAutoBreak = (
-  maps: IosWrapMapsUtf16,
-  selStart: number,
-  selEnd: number,
-  inputType: string,
-): boolean => {
-  if (selStart !== selEnd) return false;
-  const { renderedText, renderedToManualUtf16 } = maps;
-  const isAutoBreakAt = (k: number): boolean =>
-    k >= 0 &&
-    k < renderedText.length &&
-    renderedText[k] === '\n' &&
-    renderedToManualUtf16[k + 1] === renderedToManualUtf16[k];
-  if (inputType === 'deleteContentBackward') return isAutoBreakAt(selStart - 1);
-  if (inputType === 'deleteContentForward') return isAutoBreakAt(selStart);
-  return false;
 };
 
 export interface ReplacementDiff {
@@ -213,16 +191,16 @@ export interface AppliedCompositionDiff {
 }
 
 /**
- * snapshot(変更前 DOM とその写像)と新 DOM 値の diff から、置換領域だけを manual に
- * 写像して splice する。変更されなかった領域の auto-break は snapshot 写像で識別される
- * ため、文字数が変わる変換でも自動改行を手動改行と誤認しない。
+ * DOM 座標の置換領域 {start, oldEnd, newEnd} だけを manual に写像して splice する本体。
+ * 変更されなかった領域の auto-break は snapshot 写像で識別されるため、文字数が変わる
+ * 変換でも自動改行を手動改行と誤認しない。置換領域が分かっている時（選択範囲の削除）は
+ * diff を経由せずこちらを直接使う。
  */
-export const applyCompositionDiff = (
+export const applyReplacement = (
   snapshot: Pick<IosBaselineSnapshot, 'domValue' | 'manualText' | 'domToManualUtf16'>,
   newDomValue: string,
+  { start, oldEnd, newEnd }: ReplacementDiff,
 ): AppliedCompositionDiff => {
-  const { start, oldEnd, newEnd } = diffReplacement(snapshot.domValue, newDomValue);
-
   const clampBoundary = (i: number): number =>
     Math.min(
       Math.max(snapshot.domToManualUtf16[i] ?? snapshot.manualText.length, 0),
@@ -256,6 +234,120 @@ export const applyCompositionDiff = (
     replacedManualStart: manualStart,
     replacedManualEnd: manualEnd,
     insertedUtf16Length: insertedLen,
+  };
+};
+
+/**
+ * snapshot(変更前 DOM とその写像)と新 DOM 値の diff（共通 prefix/suffix）から置換領域を
+ * 求めて適用する。同じ文字が隣接する箇所では置換位置が一意に決まらない（結果の文字列は
+ * 同じでも、auto-break と manual '\n' のように意味が違う文字へ寄ることがある）ため、
+ * 置換領域が分かっている削除は applyReplacement を直接使う（applyIdleEdit）。
+ */
+export const applyCompositionDiff = (
+  snapshot: Pick<IosBaselineSnapshot, 'domValue' | 'manualText' | 'domToManualUtf16'>,
+  newDomValue: string,
+): AppliedCompositionDiff =>
+  applyReplacement(snapshot, newDomValue, diffReplacement(snapshot.domValue, newDomValue));
+
+/** textarea の selection（UTF-16 境界）。start === end で collapsed */
+export interface SelectionRange {
+  start: number;
+  end: number;
+}
+
+export interface IdleEditResult {
+  /** snapshot.manualText に native 編集を適用した transient manual */
+  manualText: string;
+  /** 編集後 DOM の selectionStart を manualText の UTF-16 境界へ写像したもの */
+  manualCaret: number;
+  /** 置換が始まった manual 側の位置（拒否時に caret を戻す基準） */
+  replacedManualStart: number;
+  /** 編集後 DOM の UTF-16 境界 → manualText の UTF-16 境界（補正後は参考値） */
+  domToManualUtf16: number[];
+}
+
+/**
+ * idle（非 composition）の native 編集を snapshot diff で manual へ写像する。
+ * 全プラットフォームの「DOM 差分同期」の核（非 iOS の input/compositionend と
+ * iOS coordinator の reconcile が共用）。strip の列位置ヒューリスティックは使わない —
+ * 編集後の DOM は canonical ではないので「col===cols の '\n' = auto-break」が成立しない。
+ *
+ * 自動改行だけが消えた削除の補正: 行頭 Backspace / 行末 Delete を native に任せると
+ * 人工改行 '\n' だけが消え、diff 上は manual 不変（= 何も起きない）になる。その場合は
+ * 隣接セルの削除として解釈し直す（Backspace 系 = 直前セル、*Forward = 当該セル）。
+ * inputType が無い経路（jsdom の素の input 等）では補正しない。
+ *
+ * `preEditSelection`（編集前の textarea selection。keydown / select で記録したもの）が
+ * 分かる場合:
+ * - 非 collapsed の削除は「消えた範囲 = selection そのもの」なので diff を使わず selection
+ *   から直接写像する。diff（共通 prefix/suffix）は同じ文字が隣接すると置換位置を別の文字へ
+ *   寄せる — auto '\n' + manual '\n' の auto 側だけを選択削除すると manual 側を消したと
+ *   誤認し、手動改行が本文から静かに消える。
+ * - 上の補正は collapsed かつ削除位置と一致する時だけ適用する — 自動改行 '\n' だけを
+ *   選択して削除した場合は編集後 DOM が collapsed 削除と区別できず、補正すると選択して
+ *   いない隣接セルを消してしまうため。
+ * null（不明）なら diff + 従来どおりの補正。
+ */
+export const applyIdleEdit = (
+  snapshot: Pick<IosBaselineSnapshot, 'domValue' | 'manualText' | 'domToManualUtf16'>,
+  newDomValue: string,
+  domSelectionStart: number,
+  inputType: string = '',
+  preEditSelection: SelectionRange | null = null,
+): IdleEditResult => {
+  const selectionDeletion =
+    preEditSelection !== null &&
+    preEditSelection.start < preEditSelection.end &&
+    inputType.startsWith('delete') &&
+    newDomValue ===
+      snapshot.domValue.slice(0, preEditSelection.start) +
+        snapshot.domValue.slice(preEditSelection.end)
+      ? {
+          start: preEditSelection.start,
+          oldEnd: preEditSelection.end,
+          newEnd: preEditSelection.start,
+        }
+      : null;
+  const applied = selectionDeletion
+    ? applyReplacement(snapshot, newDomValue, selectionDeletion)
+    : applyCompositionDiff(snapshot, newDomValue);
+  let manualText = applied.manualText;
+  const clampedSel = Math.min(Math.max(domSelectionStart, 0), applied.domToManualUtf16.length - 1);
+  let manualCaret = Math.min(
+    applied.domToManualUtf16[clampedSel] ?? manualText.length,
+    manualText.length,
+  );
+
+  if (manualText === snapshot.manualText && inputType.startsWith('delete')) {
+    const { start, oldEnd, newEnd } = diffReplacement(snapshot.domValue, newDomValue);
+    const removedOnlyAutoBreak =
+      newEnd === start &&
+      oldEnd === start + 1 &&
+      snapshot.domValue[start] === '\n' &&
+      snapshot.domToManualUtf16[start + 1] === snapshot.domToManualUtf16[start];
+    const forward = inputType.endsWith('Forward');
+    // collapsed Backspace は '\n' の直後（start+1）、collapsed Delete は '\n' の直前（start）に caret があった
+    const caretBeforeEdit = forward ? start : start + 1;
+    const wasCollapsedHere =
+      preEditSelection === null ||
+      (preEditSelection.start === preEditSelection.end &&
+        preEditSelection.start === caretBeforeEdit);
+    if (removedOnlyAutoBreak && wasCollapsedHere) {
+      const deletion = forward
+        ? deleteCellAtUtf16(manualText, manualCaret)
+        : deleteCellBeforeUtf16(manualText, manualCaret);
+      if (deletion) {
+        manualText = deletion.text;
+        manualCaret = deletion.caret;
+      }
+    }
+  }
+
+  return {
+    manualText,
+    manualCaret,
+    replacedManualStart: applied.replacedManualStart,
+    domToManualUtf16: applied.domToManualUtf16,
   };
 };
 
@@ -362,6 +454,56 @@ export const clampManualToGrid = (
     truncateManualToGrid(sanitizeManualToGrid(manualText, cols, rows), cols, rows),
     cols * rows,
   );
+
+export interface DomEditResult {
+  /** 確定 manual（上限適用後） */
+  manual: string;
+  /** rendered(manual) — textarea に書き戻す canonical 値 */
+  renderedText: string;
+  /** renderedText 上の caret（UTF-16 境界） */
+  renderedCaret: number;
+}
+
+/**
+ * 非 iOS の安全点（input / compositionend）用: 「編集前 manual = canonical DOM」を
+ * baseline に native 編集を写像し、行数上限は拒否・セル/units 上限は截断して、
+ * 書き戻す rendered と caret を返す。
+ *
+ * 前提: 編集前の DOM が rendered(prevManual) と一致していること（W1 がシードする）。
+ * 一致していない DOM（例: 未シードの空 textarea）は全文置換と解釈される。
+ *
+ * 行数超過（手動改行 > rows-1）は W5 と同じく編集全体を拒否して prevManual を返す —
+ * clamp に任せると最終行以降が截断され、入力した末尾が消えるため。
+ */
+export const applyDomEdit = (
+  prevManual: string,
+  domValue: string,
+  domSelectionStart: number,
+  inputType: string = '',
+  preEditSelection: SelectionRange | null = null,
+  cols: number = GENKOUYOUSHI_GRID.cols,
+  rows: number = GENKOUYOUSHI_GRID.rows,
+): DomEditResult => {
+  const snapshot = createBaselineSnapshot(prevManual, cols, rows);
+  const edit = applyIdleEdit(snapshot, domValue, domSelectionStart, inputType, preEditSelection);
+
+  let manual: string;
+  let manualCaret: number;
+  if (countNewlines(edit.manualText) > rows - 1) {
+    manual = prevManual;
+    manualCaret = Math.min(edit.replacedManualStart, prevManual.length);
+  } else {
+    manual = clampManualToGrid(edit.manualText, cols, rows);
+    manualCaret = Math.min(edit.manualCaret, manual.length);
+  }
+
+  const maps = buildIosWrapMapsUtf16(manual, cols, rows);
+  return {
+    manual,
+    renderedText: maps.renderedText,
+    renderedCaret: maps.manualToRenderedUtf16[manualCaret] ?? maps.renderedText.length,
+  };
+};
 
 /**
  * Route B の変換中 caret 用: 「現在 DOM の selection 境界 → 正規化 rendered の境界」の合成写像。

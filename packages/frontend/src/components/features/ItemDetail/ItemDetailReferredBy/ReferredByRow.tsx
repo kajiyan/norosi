@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { useMemo, memo, useCallback, useEffect, useRef } from 'react';
 import { Swiper, SwiperSlide } from 'swiper/react';
 import type { Swiper as SwiperType } from 'swiper';
@@ -26,8 +27,6 @@ interface ReferredByRowProps {
   tokens: Token[];
   /** Generation number (1-indexed) */
   generation: number;
-  /** Maximum slots to render (unused, kept for API compatibility) */
-  maxSlots: number;
   /** Chain identifier for links */
   chain: string;
   /** Contract address for links */
@@ -54,7 +53,6 @@ interface ReferredByRowProps {
 const ReferredByRowComponent: React.FC<ReferredByRowProps> = ({
   tokens,
   generation,
-  // maxSlots is unused but kept for API compatibility
   chain,
   address,
   className,
@@ -62,6 +60,7 @@ const ReferredByRowComponent: React.FC<ReferredByRowProps> = ({
   initialActiveToken,
   isLoading = false,
 }) => {
+  const t = useTranslations('Item.referredBy.aria');
   // Unique class names for navigation in this generation
   const prevClass = `referred-by-nav--prev-${generation}`;
   const nextClass = `referred-by-nav--next-${generation}`;
@@ -237,14 +236,14 @@ const ReferredByRowComponent: React.FC<ReferredByRowProps> = ({
       <div className="referred-by-row__nav-layer">
         <button
           className={cn('referred-by-nav', 'referred-by-nav--prev', prevClass)}
-          aria-label="Previous"
+          aria-label={t('previous')}
         >
           <ArrowLeftIcon size={24} />
         </button>
         <div className="referred-by-row__nav-spacer" />
         <button
           className={cn('referred-by-nav', 'referred-by-nav--next', nextClass)}
-          aria-label="Next"
+          aria-label={t('next')}
         >
           <ArrowRightIcon size={24} />
         </button>

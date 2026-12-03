@@ -4,11 +4,6 @@
  */
 
 export { WaveSVG } from './WaveSVG';
-export type { WaveSVGProps, WavePathData, WaveParams, GradientStop } from './types';
-export {
-  generateMainWavePaths,
-  generateParentWavePaths,
-  getWaveCountFromRefs,
-  getCenteredStartX,
-} from './waveGenerator';
+export type { WaveSVGProps, WavePathData, WaveParams } from './types';
+export { generateMainWavePaths, generateParentWavePaths, getCenteredStartX } from './waveGenerator';
 export { getColorHex, COLOR_TABLE } from './constants';

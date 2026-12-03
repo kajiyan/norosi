@@ -126,7 +126,7 @@ describe('generateOgImage', () => {
     expect(viem.createPublicClient.mock.calls[0][0].chain.id).toBe(80002);
   });
 
-  it('falls back to viem public RPC (undefined) and warns when RPC_URL is unset', async () => {
+  it('falls back to the chain default RPC (keyless public) and warns when RPC_URL is unset', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     setEnv({
       NEXT_PUBLIC_CHAIN_ID: '80002',
@@ -137,7 +137,11 @@ describe('generateOgImage', () => {
 
     await generateOgImage('1');
 
+    // http(undefined) reads through the chain's default RPC — PUBLIC_RPC_URLS, not viem's.
     expect(viem.http).toHaveBeenCalledWith(undefined, { timeout: 15_000 });
+    expect(viem.createPublicClient.mock.calls[0][0].chain.rpcUrls.default.http).toEqual([
+      'https://polygon-amoy-bor-rpc.publicnode.com',
+    ]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('RPC_URL not set'));
     warn.mockRestore();
   });

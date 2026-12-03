@@ -26,4 +26,9 @@ export const MAP_MARKER_Z_INDEX = {
   USER_LOCATION: 1000,
 } as const;
 
-export type MapMarkerZIndex = (typeof MAP_MARKER_Z_INDEX)[keyof typeof MAP_MARKER_Z_INDEX];
+/**
+ * Added to every tier above for the markers of the selected tree (its NFTs and the temporary
+ * signals hanging off them), so the tree sits above everything else and keeps its own order.
+ * 1 + 100 > NFT_JUST_POSTED (15), and 15 + 100 < USER_LOCATION (1000).
+ */
+export const SELECTED_TREE_Z_OFFSET = 100;

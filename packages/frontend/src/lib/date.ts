@@ -1,13 +1,14 @@
 /**
- * Date formatting utilities
- * Matches Fumi.sol timestamp formatting for consistency
- *
- * @see packages/contracts/contracts/Fumi.sol:467-545
+ * Date formatting utilities for the app, in the viewer's time zone.
+ * The NFT image formats its own date, in UTC: Fumi.sol formatTimestamp.
  */
 
+import type { Locale } from '@/i18n/config';
+
 /**
- * Format Unix timestamp to "30 SEP.2025 20:32" format
- * Matches Fumi.sol formatTimestamp for month formatting
+ * Format Unix timestamp to "30 SEP.2025 20:32" format, in the viewer's time zone.
+ * The app's own compact format: the NFT image (Fumi.sol formatTimestamp) writes the same
+ * moment as an English date in UTC ("SEPT. 30, 2025 11:32 UTC").
  *
  * @param unixSeconds - Unix timestamp in seconds (string or number)
  * @returns Formatted date string (e.g., "30 SEP.2025 20:32")
@@ -24,9 +25,8 @@ export function formatMintTimestamp(unixSeconds: string | number): string {
 }
 
 /**
- * Get month abbreviation matching Fumi.sol _getMonthAbbreviation
+ * Month abbreviation for formatMintTimestamp (the app's format, not the NFT image's)
  *
- * @see packages/contracts/contracts/Fumi.sol:523-539
  * @param month - Month number (1-12)
  * @returns Month abbreviation (e.g., "JAN.", "FEB.")
  */
@@ -49,50 +49,71 @@ function getMonthAbbreviation(month: number): string {
 }
 
 /**
- * Format Unix timestamp to full date with day name
- * Format: "Thursday 19 June 2025 20:32:51"
+ * Format Unix timestamp to full date with day name, in the browser's time zone
+ * (see formatFullDateTime).
  *
  * @param unixSeconds - Unix timestamp in seconds (string or number)
+ * @param locale - Active locale (`useLocale()`)
  * @returns Full formatted date string
  */
-export function formatFullDate(unixSeconds: string | number): string {
+export function formatFullDate(unixSeconds: string | number, locale: Locale): string {
   const timestamp = typeof unixSeconds === 'string' ? parseInt(unixSeconds, 10) : unixSeconds;
-  const date = new Date(timestamp * 1000);
+  return formatFullDateTime(new Date(timestamp * 1000), locale);
+}
 
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const monthNames = [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
+/**
+ * Format a date with day name and seconds, in the browser's time zone: the map's vertical
+ * clock and the item page.
+ * en: "Thursday 19 June 2025 20:32:51" · ja: "2025年6月19日 木曜日 20:32:51"
+ *
+ * @param date - The date to format
+ * @param locale - Active locale (`useLocale()`)
+ * @param options.vertical - The Japanese vertical-clock style (the map clock):
+ *   2025年6月19日（木）20時32分51秒. The short weekday in brackets and 時分秒 read naturally
+ *   in vertical text, where a colon has no good upright form. English ignores it.
+ * @returns Full formatted date string, or '' for an invalid date
+ */
+export function formatFullDateTime(
+  date: Date,
+  locale: Locale,
+  { vertical = false }: { vertical?: boolean } = {},
+): string {
+  // Intl throws a RangeError on an invalid date, which would crash the page.
+  if (Number.isNaN(date.getTime())) return '';
+  // Pinned Intl locales keep the English output byte-identical to the old hand-built names.
+  const format = (options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : 'en-US', options).format(date);
 
-  const dayName = dayNames[date.getDay()];
-  const day = date.getDate();
-  const month = monthNames[date.getMonth()];
-  const year = date.getFullYear();
+  const weekday = format({ weekday: 'long' });
   const hours = date.getHours().toString().padStart(2, '0');
   const minutes = date.getMinutes().toString().padStart(2, '0');
   const seconds = date.getSeconds().toString().padStart(2, '0');
+  const time = `${hours}:${minutes}:${seconds}`;
 
-  return `${dayName} ${day} ${month} ${year} ${hours}:${minutes}:${seconds}`;
+  if (locale === 'ja') {
+    const ymd = format({ year: 'numeric', month: 'long', day: 'numeric' });
+    if (vertical) {
+      return `${ymd}（${format({ weekday: 'short' })}）${hours}時${minutes}分${seconds}秒`;
+    }
+    return `${ymd} ${weekday} ${time}`;
+  }
+  return `${weekday} ${date.getDate()} ${format({ month: 'long' })} ${date.getFullYear()} ${time}`;
 }
+
+/** Keys of `Common.time` that formatRelativeTime uses. */
+type RelativeTimeKey = 'justNow' | 'minutesAgo' | 'hoursAgo' | 'daysAgo' | 'monthsAgo' | 'yearsAgo';
 
 /**
  * Format Unix timestamp to relative time (e.g., "2 hours ago", "3 days ago")
  *
  * @param unixSeconds - Unix timestamp in seconds (string or number)
+ * @param t - Translator for `Common.time` (`useTranslations('Common.time')`)
  * @returns Relative time string
  */
-export function formatRelativeTime(unixSeconds: string | number): string {
+export function formatRelativeTime(
+  unixSeconds: string | number,
+  t: (key: RelativeTimeKey, values?: { count: number }) => string,
+): string {
   const timestamp = typeof unixSeconds === 'string' ? parseInt(unixSeconds, 10) : unixSeconds;
   const now = Date.now();
   const diff = now - timestamp * 1000;
@@ -104,10 +125,10 @@ export function formatRelativeTime(unixSeconds: string | number): string {
   const months = Math.floor(days / 30);
   const years = Math.floor(days / 365);
 
-  if (years > 0) return `${years} year${years > 1 ? 's' : ''} ago`;
-  if (months > 0) return `${months} month${months > 1 ? 's' : ''} ago`;
-  if (days > 0) return `${days} day${days > 1 ? 's' : ''} ago`;
-  if (hours > 0) return `${hours} hour${hours > 1 ? 's' : ''} ago`;
-  if (minutes > 0) return `${minutes} minute${minutes > 1 ? 's' : ''} ago`;
-  return 'just now';
+  if (years > 0) return t('yearsAgo', { count: years });
+  if (months > 0) return t('monthsAgo', { count: months });
+  if (days > 0) return t('daysAgo', { count: days });
+  if (hours > 0) return t('hoursAgo', { count: hours });
+  if (minutes > 0) return t('minutesAgo', { count: minutes });
+  return t('justNow');
 }

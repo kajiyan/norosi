@@ -1,9 +1,12 @@
-import { resolveActiveItemNftReference } from '../activeNftReference';
+import {
+  resolveActiveItemNftReference,
+  resolveLegacyItemRedirectPath,
+} from '../activeNftReference';
 import { mockEnv } from '@/test-utils/env';
 
 // Committed Amoy constant (CONTRACT_ADDRESSES fallback) — used to verify the
 // env-unset fallback path returns the committed value, not a throw.
-const AMOY_COMMITTED = '0xE6039D476D85098A61Fc7aB60aB78439852C5B83';
+const AMOY_COMMITTED = '0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0';
 // A syntactically valid but foreign contract address.
 const FOREIGN_ADDRESS = '0x1111111111111111111111111111111111111111';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -69,8 +72,8 @@ describe('resolveActiveItemNftReference', () => {
     it('rejects a non-active chain slug (active deployment is amoy)', () => {
       useAmoyEnv();
       expect(resolveActiveItemNftReference('polygon', AMOY_COMMITTED, TOKYO_ID)).toBeNull();
-      // sepolia is rejected as NON-ACTIVE, not because it is deprecated —
-      // a stage configured for sepolia would accept it.
+      // Any slug other than the active chain is rejected, e.g. an old link to the
+      // retired Sepolia deployment.
       expect(resolveActiveItemNftReference('sepolia', AMOY_COMMITTED, TOKYO_ID)).toBeNull();
       expect(resolveActiveItemNftReference('', AMOY_COMMITTED, TOKYO_ID)).toBeNull();
     });
@@ -157,5 +160,62 @@ describe('resolveActiveItemNftReference', () => {
       expect(ref).not.toBeNull();
       expect(ref!.contractAddress).toBe(AMOY_COMMITTED);
     });
+  });
+});
+
+describe('resolveLegacyItemRedirectPath', () => {
+  const LEGACY = '0x2222222222222222222222222222222222222222';
+  const restoreFns: Array<() => void> = [];
+  beforeEach(() => {
+    restoreFns.push(
+      mockEnv({ NEXT_PUBLIC_CHAIN_ID: '80002', NEXT_PUBLIC_CONTRACT_ADDRESS: AMOY_COMMITTED }),
+    );
+  });
+  afterEach(() => {
+    while (restoreFns.length) restoreFns.pop()!();
+  });
+
+  it('maps a listed legacy contract to the ACTIVE contract, same tokenId', () => {
+    expect(resolveLegacyItemRedirectPath('amoy', LEGACY, TOKYO_ID, [LEGACY])).toBe(
+      `/item/amoy/${AMOY_COMMITTED}/${TOKYO_ID}`,
+    );
+  });
+
+  it('is case-insensitive on chain and address (on-chain external_url is lowercase)', () => {
+    expect(
+      resolveLegacyItemRedirectPath('AMOY', LEGACY.toLowerCase(), TOKYO_ID, [LEGACY.toUpperCase()]),
+    ).toBe(`/item/amoy/${AMOY_COMMITTED}/${TOKYO_ID}`);
+  });
+
+  it('returns null for an unlisted (foreign) contract — the spoof vector still 404s', () => {
+    expect(resolveLegacyItemRedirectPath('amoy', FOREIGN_ADDRESS, TOKYO_ID, [LEGACY])).toBeNull();
+  });
+
+  it('returns null with the shipped (empty) list — no redirect until a cutover adds one', () => {
+    expect(resolveLegacyItemRedirectPath('amoy', LEGACY, TOKYO_ID)).toBeNull();
+  });
+
+  it('returns null on a non-active chain', () => {
+    expect(resolveLegacyItemRedirectPath('polygon', LEGACY, TOKYO_ID, [LEGACY])).toBeNull();
+  });
+
+  it('returns null for non-canonical or structurally invalid tokenIds', () => {
+    expect(resolveLegacyItemRedirectPath('amoy', LEGACY, `0${TOKYO_ID}`, [LEGACY])).toBeNull();
+    expect(
+      resolveLegacyItemRedirectPath('amoy', LEGACY, '999999999999999999999', [LEGACY]),
+    ).toBeNull();
+    expect(resolveLegacyItemRedirectPath('amoy', LEGACY, 'abc', [LEGACY])).toBeNull();
+  });
+
+  it('never treats the active contract as legacy, even if it is listed by mistake', () => {
+    expect(
+      resolveLegacyItemRedirectPath('amoy', AMOY_COMMITTED, TOKYO_ID, [AMOY_COMMITTED]),
+    ).toBeNull();
+  });
+
+  it('propagates a misconfigured deployment instead of redirecting', () => {
+    while (restoreFns.length) restoreFns.pop()!();
+    restoreFns.push(mockEnv({ NEXT_PUBLIC_CHAIN_ID: '137', NEXT_PUBLIC_CONTRACT_ADDRESS: ZERO }));
+    expect(() => resolveLegacyItemRedirectPath('polygon', LEGACY, TOKYO_ID, [LEGACY])).toThrow();
   });
 });

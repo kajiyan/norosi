@@ -19,18 +19,18 @@ async function main() {
   const datetimeAddress = await datetime.getAddress();
   console.log(`✓ DateTime deployed at: ${datetimeAddress}\n`);
 
-  // Deploy NOROSIFont contract
-  console.log('Deploying NOROSIFont contract...');
-  const NOROSIFont = await ethers.getContractFactory('NOROSIFont');
-  const norosiFont = await NOROSIFont.deploy();
-  await norosiFont.waitForDeployment();
-  const norosiFontAddress = await norosiFont.getAddress();
-  console.log(`✓ NOROSIFont deployed at: ${norosiFontAddress}\n`);
+  // Deploy NOROSIIcons contract
+  console.log('Deploying NOROSIIcons contract...');
+  const NOROSIIcons = await ethers.getContractFactory('NOROSIIcons');
+  const norosiIcons = await NOROSIIcons.deploy();
+  await norosiIcons.waitForDeployment();
+  const norosiIconsAddress = await norosiIcons.getAddress();
+  console.log(`✓ NOROSIIcons deployed at: ${norosiIconsAddress}\n`);
 
   // Deploy Fumi
   console.log('Deploying Fumi contract...');
   const Fumi = await ethers.getContractFactory('Fumi');
-  const fumi = await Fumi.deploy(datetimeAddress, norosiFontAddress);
+  const fumi = await Fumi.deploy(datetimeAddress, norosiIconsAddress);
   await fumi.waitForDeployment();
   const fumiAddress = await fumi.getAddress();
   console.log(`✓ Fumi deployed at: ${fumiAddress}\n`);
@@ -56,7 +56,7 @@ async function main() {
     'Lime', // 10: #DB78FB
     'Magenta', // 11: #96FFCD
     'Aqua', // 12: #93B2B6
-    'Gray', // 13: #B2B2B2 (static mode - no animations)
+    'Gray', // 13: #B2B2B2 (no weather recorded: drawn like the others, without the icon)
   ];
 
   // Fixed parameters for consistent comparison
@@ -109,7 +109,7 @@ async function main() {
   console.log(`\nColor variations:`);
   colorNames.forEach((name, index) => {
     console.log(
-      `  ${index.toString().padStart(2, ' ')}: ${name}${index === 13 ? ' (static mode)' : ''}`,
+      `  ${index.toString().padStart(2, ' ')}: ${name}${index === 13 ? ' (no weather recorded)' : ''}`,
     );
   });
 }

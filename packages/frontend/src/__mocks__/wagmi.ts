@@ -62,6 +62,8 @@ export const useSignMessage = jest.fn(() => ({
   isPending: false,
 }));
 export const usePublicClient = jest.fn(() => undefined);
+export const useReadContracts = jest.fn(() => ({ data: undefined, isLoading: false }));
+export const useReadContract = jest.fn(() => ({ data: undefined, isLoading: false }));
 export const useWalletClient = jest.fn(() => ({
   data: undefined,
   isError: false,

@@ -15,7 +15,7 @@ import type { PublicClient } from 'viem';
  * The chain-mint flow lets a caller supply up to 10 referenced tokens, each of
  * which must exist (`ownerOf` reverts otherwise). The previous inline loop in
  * `/api/signature` had no per-call or total timeout, so a single slow RPC could
- * consume the route's whole 10s budget. This helper bounds the entire loop to a
+ * consume the route's whole budget (`LOOKUP_BUDGET_MS`). This helper bounds the entire loop to a
  * single shared `AbortSignal` and reports WHY it stopped so the route can map a
  * timeout to a retryable 503 while keeping a genuine "token does not exist"
  * revert as a terminal 400.
@@ -84,12 +84,12 @@ const OWNER_OF_ABI = [
  * Default total budget (ms) for the whole reference-verification loop. Applied
  * when `MINT_REF_VERIFY_BUDGET_MS` is unset, non-numeric, ≤ 0, fractional, or
  * above the upper bound. 2s comfortably covers up to 10 `ownerOf` calls against
- * a healthy RPC while leaving the bulk of the route's 10s budget for signing.
+ * a healthy RPC while leaving the bulk of the route's budget (`LOOKUP_BUDGET_MS`) for the lookups.
  */
 export const REF_VERIFY_BUDGET_MS_DEFAULT = 2_000;
 
 /**
- * Upper-bound guardrail on the configurable budget — well under the route's 10s
+ * Upper-bound guardrail on the configurable budget — well under the route's budget
  * timeout, leaving operational tuning room above the 2s default. Anything
  * outside `[1, REF_VERIFY_BUDGET_MS_MAX]` silently falls back to the default.
  */

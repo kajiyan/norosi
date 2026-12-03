@@ -1,11 +1,11 @@
 import { HardhatUserConfig } from 'hardhat/config';
 import '@nomicfoundation/hardhat-toolbox';
-import '@nomicfoundation/hardhat-ignition-ethers';
 import 'hardhat-gas-reporter';
 import 'solidity-coverage';
 import { isAddress, getAddress, ZeroAddress } from 'ethers';
 // Issue #153: register the `transfer-ownership` task (Safe two-step handoff).
 import './tasks/transfer-ownership';
+import { requireMainnetRpcUrl } from './scripts/deploy-gas';
 
 // Load env with per-network layering for robust testnet/mainnet separation
 // (Issue #153). dotenv does NOT override already-set vars, so the FIRST file
@@ -17,11 +17,9 @@ import './tasks/transfer-ownership';
 // addresses. Missing overlay files are a silent no-op — with no `.env.<network>`
 // only `.env` loads, exactly as before (backward compatible). Shell-exported
 // vars still win over both (dotenv no-override).
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const dotenv = require('dotenv');
+let targetNetwork = process.env.HARDHAT_NETWORK || '';
+{
   const argv = process.argv;
-  let targetNetwork = process.env.HARDHAT_NETWORK || '';
   const nIdx = argv.indexOf('--network');
   if (nIdx !== -1 && argv[nIdx + 1]) {
     targetNetwork = argv[nIdx + 1];
@@ -29,6 +27,10 @@ try {
     const eqArg = argv.find((a) => a.startsWith('--network='));
     if (eqArg) targetNetwork = eqArg.slice('--network='.length);
   }
+}
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const dotenv = require('dotenv');
   if (targetNetwork) {
     dotenv.config({ path: `.env.${targetNetwork}` }); // network overlay (loaded first = wins)
   }
@@ -37,9 +39,13 @@ try {
   // dotenv not required if env vars are set directly
 }
 
+// Issue #438: a mainnet command never runs on the placeholder `url` below. Checked HERE
+// (after dotenv, before any script) so it covers every `--network polygon` command.
+requireMainnetRpcUrl(targetNetwork, process.env.POLYGON_RPC_URL);
+
 // Issue #153: optional Ledger (hardware-wallet) signing for the Mainnet deploy.
 // When LEDGER_ACCOUNT (a *public* address) is set, the PRIVATE_KEY-authoritative
-// networks (sepolia / amoy / polygon) sign via the Ledger device instead of a
+// networks (amoy / polygon) sign via the Ledger device instead of a
 // plaintext key in `.env`. Validate HERE — the config is evaluated before any
 // script runs, and the plugin throws a cryptic error on a malformed
 // `ledgerAccounts` entry, so we want the clear [NOROSI] message first. This runs
@@ -101,23 +107,24 @@ const config: HardhatUserConfig = {
     localhost: {
       url: 'http://127.0.0.1:8545',
     },
-    sepolia: {
-      url: process.env.SEPOLIA_RPC_URL || '',
-      ...signingConfig,
-      chainId: 11155111,
-    },
-    // Polygon networks
+    // Polygon networks. Polygon's own public RPCs were retired in 2026-07 (#438).
+    // - polygon: no default. Hardhat rejects the config without a `url`, whatever network
+    //   is targeted, so an unset POLYGON_RPC_URL gets an UNROUTABLE placeholder (`.invalid`
+    //   never resolves). requireMainnetRpcUrl() above stops every `--network polygon`
+    //   command with a clear message first; the placeholder makes anything that reaches
+    //   the polygon network some other way fail closed instead of using a public RPC.
+    // - amoy: defaults to a keyless public RPC (no uptime guarantee, no archive data) as a
+    //   testnet convenience.
     polygon: {
-      url: process.env.POLYGON_RPC_URL || 'https://polygon-rpc.com',
+      url: (process.env.POLYGON_RPC_URL || '').trim() || 'http://polygon-rpc-url-unset.invalid',
       ...signingConfig,
       chainId: 137,
     },
     amoy: {
-      url: process.env.AMOY_RPC_URL || 'https://rpc-amoy.polygon.technology',
+      url: process.env.AMOY_RPC_URL || 'https://polygon-amoy-bor-rpc.publicnode.com',
       ...signingConfig,
       chainId: 80002,
     },
-    // MAINNET REMOVED - Testnet deployment only (except Polygon)
   },
   gasReporter: {
     enabled: process.env.REPORT_GAS === 'true',

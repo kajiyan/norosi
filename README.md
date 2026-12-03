@@ -7,8 +7,8 @@ A cutting-edge NFT system combining geographic location, H3 spatial indexing, an
 ### Core Functionality
 
 - **4-Level H3 Geospatial Indexing**: Multi-resolution hex indexing (r6: ~3.2km, r8: ~0.5km, r10: ~0.07km, r12: ~0.01km) for multi-scale geographic discovery
-- **ERC-5521 Referable NFT**: Bidirectional token reference relationships with automatic distance tracking
-  - Self-contract references during mint for tree integrity; external NFTs via post-mint updates
+- **ERC-5521 (Referable NFT) references**: implements the specification's `IERC_5521` interface (ERC-165 id `0x74342b55`). Each child's mint-time parent reference is recorded on both the child and the parent, and the parent–child distance is computed at mint. The specification's `TargetContract` half (other contracts writing inbound references) is deliberately not implemented
+  - Self-contract references during mint for tree integrity; external NFTs via post-mint updates (one-way: recorded on the referring token only; the external contract is not notified)
   - Permission model: TokenA owner controls references (TokenB permission not required)
 - **ERC-721 Enumerable**: Full token enumeration support for efficient querying
 - **EIP-712 Signed Minting**: Gasless minting with structured data signing and replay protection
@@ -20,40 +20,47 @@ A cutting-edge NFT system combining geographic location, H3 spatial indexing, an
 ### Technical Highlights
 
 - **Smart Contracts**: ERC-721 with geographical metadata + advanced features
-- **Type-Safe Frontend**: End-to-end typed contract access via Viem + wagmi, with shared types from `@norosi/types`
-- **Modern Tooling**: Hardhat, Viem, TypeScript, PNPM monorepo, Vitest
+- **Type-Safe Frontend**: End-to-end typed contract access via Viem + wagmi
+- **Modern Tooling**: Hardhat, Viem, TypeScript, PNPM monorepo, Jest, Vitest
 - **Gas Optimized**: Modular design, SSTORE2, decimal encoding, viaIR compilation
 - **Security**: OpenZeppelin v5.x, EIP-712, pausable functionality, safe external calls
-- **Test Coverage**: Comprehensive Hardhat + Vitest test suites
+- **Test Coverage**: Hardhat (contracts), Jest (frontend), Vitest (infra) and Matchstick (subgraph) test suites
 
 **Brand**: NOROSI | **Domain**: norosi.xyz
 
 ## 🌐 Deployed Contracts
 
-### Amoy Testnet (Polygon zkEVM - Latest Version V3.7.0)
+### Polygon Mainnet (V2, production)
+
+Live at [norosi.xyz](https://norosi.xyz) (Chain ID: 137). Deployed 2026-11-20, replacing V1 (production since 2026-06-08):
+
+- **GeoRelationalNFT**: [`0x9041a95B7257597eF046E9e9a9fE81CB00F07452`](https://polygonscan.com/address/0x9041a95B7257597eF046E9e9a9fE81CB00F07452)
+- **DateTime**: [`0xc91759f8aADccf0506b1C897731b7BF10817918f`](https://polygonscan.com/address/0xc91759f8aADccf0506b1C897731b7BF10817918f)
+- **GeoMath**: [`0x4b55fAaEeAb6D795bc7a8C751769e06c5CA6642F`](https://polygonscan.com/address/0x4b55fAaEeAb6D795bc7a8C751769e06c5CA6642F)
+- **NOROSIIcons**: [`0x6BbeAF9e29CDDc17B23CFc957f820c0B9972F6F6`](https://polygonscan.com/address/0x6BbeAF9e29CDDc17B23CFc957f820c0B9972F6F6)
+- **Fumi**: [`0x2C0ecD496e819476678c84327B89695dadaC3e40`](https://polygonscan.com/address/0x2C0ecD496e819476678c84327B89695dadaC3e40)
+- **GeoMetadata**: [`0x8ff39A12018b3CBb72863A8dacC53a07872040cc`](https://polygonscan.com/address/0x8ff39A12018b3CBb72863A8dacC53a07872040cc) (active renderer)
+
+> **V2 (2026-11-20)** — the 490 tokens of V1 ([`0xCD33…90C8`](https://polygonscan.com/address/0xCD33d337b5f25f417689E2aB249125DaB8AD90C8), now paused) were re-minted 1:1 into this contract; V1 item URLs redirect here. V1 differs from the code in this repository: it does not implement the ERC-5521 interface (`supportsInterface(0x74342b55)` is `false`), measures distance on a flat plane, has a `Rarity` attribute and no `Waves` / `Weather`, its weather icon does not render (#426), and its image contracts cannot be replaced.
+
+Owner, authorized signer and royalty receiver are three separate accounts; see [CLAUDE.md](CLAUDE.md) → "Deployments (Polygon Mainnet - V2)" for the full record.
+
+### Amoy Testnet (V5.0)
 
 All contracts deployed on Amoy (Chain ID: 80002):
 
-- **DateTime**: [`0xcc46A4e032D4ad80e20776cF3Ac6ce6F364a2223`](https://amoy.polygonscan.com/address/0xcc46A4e032D4ad80e20776cF3Ac6ce6F364a2223)
-- **GeoMath**: [`0x9280d4356a73C5C34ba859c82790D65D68679Cfb`](https://amoy.polygonscan.com/address/0x9280d4356a73C5C34ba859c82790D65D68679Cfb)
-- **GeoMetadata**: [`0xe5C71d552C567C11859057A58Ee173453D16cF91`](https://amoy.polygonscan.com/address/0xe5C71d552C567C11859057A58Ee173453D16cF91)
-- **NOROSIFont**: [`0x9db9dC5CDf0138B94Fa8a96DD70fb067b4cB9413`](https://amoy.polygonscan.com/address/0x9db9dC5CDf0138B94Fa8a96DD70fb067b4cB9413)
-- **Fumi**: [`0xE6f46AF8C6bB8e359F77185ccC8ad94EbD2989ED`](https://amoy.polygonscan.com/address/0xE6f46AF8C6bB8e359F77185ccC8ad94EbD2989ED)
-- **GeoRelationalNFT**: [`0xE6039D476D85098A61Fc7aB60aB78439852C5B83`](https://amoy.polygonscan.com/address/0xE6039D476D85098A61Fc7aB60aB78439852C5B83)
+- **DateTime**: [`0x2cFF9Fcf49398D5E30b1d68bF07aC51634e8289D`](https://amoy.polygonscan.com/address/0x2cFF9Fcf49398D5E30b1d68bF07aC51634e8289D)
+- **GeoMath**: [`0xDda92e03c44c60C890d9171A618a74Bb2004E66D`](https://amoy.polygonscan.com/address/0xDda92e03c44c60C890d9171A618a74Bb2004E66D)
+- **NOROSIIcons**: [`0xF94b7e7ED92c48d52E18d8C0fEfFFaBA019889d1`](https://amoy.polygonscan.com/address/0xF94b7e7ED92c48d52E18d8C0fEfFFaBA019889d1)
+- **Fumi**: [`0xA0eD60c81544c73bD2bF88C224095d2A73Cb7983`](https://amoy.polygonscan.com/address/0xA0eD60c81544c73bD2bF88C224095d2A73Cb7983)
+- **GeoMetadata**: [`0x8e029862eFEF961ef53924cB16b964F31c627a6c`](https://amoy.polygonscan.com/address/0x8e029862eFEF961ef53924cB16b964F31c627a6c) (active renderer)
+- **GeoRelationalNFT**: [`0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0`](https://amoy.polygonscan.com/address/0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0)
 
-**Network**: Amoy (Polygon zkEVM Testnet) | **Deployed**: 2026-06-05 | **Contract Version**: V4.1 (Issue #153 Phase 1: owner/authorizedSigner separation, Ownable2Step)
+**Network**: Amoy (Polygon PoS testnet) | **Deployed**: 2026-11-12 | **Contract Version**: V5.0 (the Mainnet V2 code, Issue #426: weather icons drawn as paths, swappable renderer)
 
-> ⚠️ **V4.1 (2026-06-05) — key-compromise redeploy.** The V4.0 owner key `0x113E…F22eC` was compromised; all contracts were redeployed under a fresh owner (`0xCdD9…`) and signer (`0xE731…`). V4.0 (`0x2D9a…BBA0`) is **DEPRECATED** — do not use or send funds.
+> **V5.0 (2026-11-12)** — rehearsal of the Mainnet V1 → V2 cutover. The 65 tokens of V4.1 (`0xE603…5B83`, now paused) were re-minted 1:1 into this contract; V4.1 item URLs redirect here.
 
-**Subgraph**: [v4.2](https://api.studio.thegraph.com/query/1754823/norosi-dev/v4.2) — clean-account slug `norosi-dev`, indexes the V4.1 contract (dev cut over 2026-06-09). The old `…/112389/geo-relational-nft-amoy/v4.0` endpoint (compromised account) is deprecated.
-
-### Sepolia Testnet (Legacy Version)
-
-⚠️ **Note**: Sepolia deployment uses an older architecture (3-level H3, no GeoMath/GeoMetadata). For latest features, use Amoy deployment.
-
-- **DateTime**: [`0x896D253F8d5cc6E6A6f968F2E96cC1961Fe81119`](https://sepolia.etherscan.io/address/0x896D253F8d5cc6E6A6f968F2E96cC1961Fe81119#code) ✅
-- **Fumi**: [`0xc97efD70f1B0563FC4f09f64001639d6d1CE10fd`](https://sepolia.etherscan.io/address/0xc97efD70f1B0563FC4f09f64001639d6d1CE10fd#code) ✅
-- **GeoRelationalNFT**: [`0x7b05Ae982330Ab9C3dBbaE47ec1AE8e7a32458b5`](https://sepolia.etherscan.io/address/0x7b05Ae982330Ab9C3dBbaE47ec1AE8e7a32458b5#code) ✅
+**Subgraph**: [v5.0](https://api.studio.thegraph.com/query/1754823/norosi-dev/v5.0) — slug `norosi-dev`, indexes the V5.0 contract (dev cut over 2026-11-12). Studio archives earlier versions once a new one is deployed (`v4.1` already answers "Not found"; `v4.2` will follow), so do not point anything at them.
 
 See [packages/contracts/DEPLOYMENT_GUIDE.md](packages/contracts/DEPLOYMENT_GUIDE.md) for detailed **testnet** deployment information. For **Polygon Mainnet**, use [packages/contracts/DEPLOYMENT.md](packages/contracts/DEPLOYMENT.md) (Ledger flow — owner key never in `.env`).
 
@@ -64,7 +71,6 @@ This project is organized as a pnpm workspace monorepo:
 ```
 packages/
 ├── contracts/      # Smart contracts (Hardhat + Solidity)
-├── types/          # Shared TypeScript types for all packages
 ├── subgraph/       # The Graph indexer for on-chain data
 ├── frontend/       # Next.js web application (React + wagmi)
 └── infra/          # SST v4 (DynamoDB, Lambda, CloudFront deployment)
@@ -94,14 +100,14 @@ pnpm install
 ### Build All Packages
 
 ```bash
-# Build every package that defines a build script (e.g. types, frontend)
+# Build every package that defines a build script (e.g. frontend)
 pnpm build
 
 # Compile the smart contracts (contracts has no build script — use compile)
 pnpm contracts:compile
 
 # Build a specific package
-pnpm --filter @norosi/types build
+pnpm --filter @geo-nft/frontend build
 ```
 
 ### Development Workflow
@@ -110,14 +116,11 @@ pnpm --filter @norosi/types build
 # Compile smart contracts
 pnpm contracts:compile
 
-# Run all tests (contracts + frontend + infra + subgraph; types has no test script)
+# Run all tests (contracts + frontend + infra + subgraph)
 pnpm test
 
 # Start frontend development server
 pnpm frontend:dev
-
-# Generate TypeScript types from contracts
-pnpm types:generate
 ```
 
 ## 💡 Usage Example
@@ -127,11 +130,15 @@ ethers.js; the `@/…` import aliases below resolve only within the frontend pac
 
 ```typescript
 import { createPublicClient, http } from 'viem';
-import { polygonAmoy } from 'viem/chains';
+import { getChain } from '@/lib/chain/chainUtils';
 import { NOROSI_ADDRESS, NOROSI_ABI } from '@/contracts';
-import { contractToDegrees } from '@norosi/types';
 
-const publicClient = createPublicClient({ chain: polygonAmoy, transport: http() });
+// Server-side read. Take the chain from chainUtils (not from viem/chains) and pass the RPC
+// URL explicitly; in the browser, read through the wagmi config instead.
+const publicClient = createPublicClient({
+  chain: getChain(),
+  transport: http(process.env.RPC_URL),
+});
 const contract = { address: NOROSI_ADDRESS, abi: NOROSI_ABI } as const;
 const tokenId = 0n;
 
@@ -143,9 +150,9 @@ const decoded = await publicClient.readContract({
 });
 // latitude/longitude are signed int256 millionths of a degree (35.6789° === 35678900).
 // Sign comes from the tokenId quadrant (bit 0 = lat < 0, bit 1 = lon < 0); 0 is
-// non-negative and sets neither sign bit. Convert to degrees with contractToDegrees().
-const latitude = contractToDegrees(decoded.latitude);
-const longitude = contractToDegrees(decoded.longitude);
+// non-negative and sets neither sign bit. Divide by 1e6 to get degrees.
+const latitude = Number(decoded.latitude) / 1e6;
+const longitude = Number(decoded.longitude) / 1e6;
 
 // The message getter is textOf() (there is no getMessage()).
 const message = await publicClient.readContract({
@@ -184,7 +191,7 @@ More examples in [packages/contracts/test/](packages/contracts/test/) directory.
 GeoRelationalNFT
   ├─ ERC721 (base NFT)
   ├─ ERC721Enumerable (token enumeration)
-  ├─ IERC5521 (referable NFT)
+  ├─ IERC5521 (identical to the ERC-5521 specification's IERC_5521)
   ├─ IERC4906 (metadata update events)
   ├─ Ownable (access control)
   ├─ Pausable (emergency stop)
@@ -197,15 +204,16 @@ GeoRelationalNFT
 2. **4-Level H3 Geospatial Indexing**: Four resolutions (r6, r8, r10, r12) for multi-scale discovery
 3. **Modular Architecture**: Separated GeoMath and GeoMetadata contracts
 4. **Hybrid Text Storage**: Inline + SSTORE2 optimization
-5. **ERC-5521**: Bidirectional reference tracking with automatic distance calculation
+5. **ERC-5521 references (`IERC_5521`)**: mint-time parent–child references recorded on both tokens, one-way references to external NFTs, and the parent–child distance computed at mint. Inbound notification from other contracts (`TargetContract`) is deliberately not implemented
 6. **On-chain SVG**: Dynamic generation via Fumi.sol with enhanced parameters
 
 ### Contract Specifications
 
 - **GeoRelationalNFT**: ~23 KB (under 24KB limit ✅)
-- **GeoMath**: ~2 KB (distance calculations with Taylor series approximation)
-- **GeoMetadata**: ~8 KB (coordinate formatting, attributes, rarity calculation)
-- **Fumi (SVG)**: ~12 KB with 2703-byte sine LUT
+- **GeoMath**: ~2 KB (great-circle distance, Haversine; within 1 m of a floating-point Haversine anywhere on the globe)
+- **GeoMetadata**: ~8 KB (renderer: tokenURI / contractURI JSON, coordinate formatting, attributes)
+- **Fumi (SVG)**: ~22 KB (waves, message layout on the 9×6 grid and its XML escaping, 2703-byte sine LUT)
+- **NOROSIIcons**: ~18 KB (weather icon outlines)
 - **DateTime**: ~1 KB (Rata Die algorithm)
 - **SSTORE2**: ~0.5 KB (bytecode storage)
 
@@ -229,7 +237,7 @@ Test coverage includes:
 - ✅ Core minting functions
 - ✅ 4-level H3 parameter integration
 - ✅ EIP-712 signatures
-- ✅ ERC-5521 references
+- ✅ References (ERC-5521 `IERC_5521`)
 - ✅ Distance calculations via GeoMath
 - ✅ SSTORE2 storage
 - ✅ TokenURI generation with Fumi and GeoMetadata
@@ -253,8 +261,6 @@ pnpm format:check       # Check formatting
 # Package-specific shortcuts
 pnpm contracts:compile  # Compile smart contracts
 pnpm contracts:test     # Run contract tests
-pnpm types:build        # Build types package
-pnpm types:generate     # Generate types from contracts & subgraph
 pnpm frontend:dev       # Start frontend dev server
 pnpm frontend:build     # Build frontend for production
 pnpm frontend:test      # Run frontend tests
@@ -266,21 +272,10 @@ pnpm frontend:test      # Run frontend tests
 pnpm compile          # Compile Solidity contracts
 pnpm test             # Run Hardhat tests
 pnpm test:coverage    # Run tests with coverage
-pnpm deploy:sepolia   # Deploy to Sepolia (legacy)
-pnpm deploy:amoy      # Deploy to Amoy (latest)
+pnpm deploy:amoy      # Deploy to Amoy (testnet)
+pnpm deploy:polygon   # Deploy to Polygon Mainnet (see DEPLOYMENT.md, Ledger flow)
 pnpm node             # Start local Hardhat node
 pnpm clean            # Clean artifacts
-```
-
-### Types (`packages/types/`)
-
-```bash
-pnpm build              # Build types package
-pnpm generate           # Generate types from contracts & subgraph
-pnpm generate:contract  # Generate contract types
-pnpm generate:subgraph  # Generate subgraph types
-pnpm typecheck          # Type check
-pnpm dev                # Watch mode
 ```
 
 ### Frontend (`packages/frontend/`)
@@ -341,7 +336,6 @@ pnpm copy-abi             # Copy ABI from contracts package
 Create `packages/contracts/.env`:
 
 ```bash
-SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/YOUR-API-KEY
 AMOY_RPC_URL=https://polygon-amoy.g.alchemy.com/v2/YOUR-API-KEY
 PRIVATE_KEY=0x...
 ETHERSCAN_API_KEY=your_key
@@ -353,7 +347,7 @@ POLYGONSCAN_API_KEY=your_key
 ### Hardhat Config
 
 - Solidity 0.8.24, optimizer 200 runs, viaIR enabled
-- Networks: hardhat, localhost, sepolia, amoy
+- Networks: hardhat, localhost, amoy, polygon
 - TypeChain: ethers-v6 types auto-generated
 
 ## 🔧 Deployment
@@ -371,7 +365,7 @@ AMOY_RPC_URL=<url> PRIVATE_KEY=<dev-key> POLYGONSCAN_API_KEY=<key> \
 npx hardhat verify --network amoy <address> [constructorArgs...]
 ```
 
-📖 **テストネット詳細手順** (testnet/legacy): [packages/contracts/DEPLOYMENT_GUIDE.md](packages/contracts/DEPLOYMENT_GUIDE.md)。
+📖 **テストネット詳細手順**: [packages/contracts/DEPLOYMENT_GUIDE.md](packages/contracts/DEPLOYMENT_GUIDE.md)。
 **Polygon Mainnet** は [packages/contracts/DEPLOYMENT.md](packages/contracts/DEPLOYMENT.md)（Ledger ハードウェアウォレット署名 — owner 鍵を `.env` に置かない。Issue #153）を使用してください。
 
 - 環境構築からデプロイ、検証まで完全ガイド
@@ -389,14 +383,11 @@ npx hardhat verify --network amoy <address> [constructorArgs...]
 
 - **[packages/contracts/](packages/contracts/)**: Smart contracts
   - [DEPLOYMENT.md](packages/contracts/DEPLOYMENT.md): **Polygon Mainnet** runbook (Ledger flow)
-  - [DEPLOYMENT_GUIDE.md](packages/contracts/DEPLOYMENT_GUIDE.md): Contract deployment guide (testnet/legacy)
+  - [DEPLOYMENT_GUIDE.md](packages/contracts/DEPLOYMENT_GUIDE.md): Contract deployment guide (testnet)
   - [contracts/README.md](packages/contracts/contracts/README.md): Contract architecture
-- **[packages/types/README.md](packages/types/README.md)**: Shared types documentation
 - **[packages/frontend/README.md](packages/frontend/README.md)**: Frontend setup and development
-  - [ARCHITECTURE.md](packages/frontend/ARCHITECTURE.md): Frontend architecture
 - **[packages/subgraph/README.md](packages/subgraph/README.md)**: The Graph subgraph documentation
   - [DEPLOYMENT_GUIDE.md](packages/subgraph/DEPLOYMENT_GUIDE.md): Subgraph deployment
-  - [INTEGRATION_STATUS.md](packages/subgraph/INTEGRATION_STATUS.md): Integration status
 
 ## 🔒 Security
 
@@ -439,7 +430,7 @@ Complete architectural improvements:
 
 ## 📈 Performance
 
-- **Contract Size**: 23 KB (4.2% under limit)
+- **Contract Size**: 23.4 KB (about 5% under the 24,576-byte limit)
 - **Test Success**: All tests passing
 - **Gas Efficiency**: Modular design + SSTORE2 + decimal encoding
 - **Type Safety**: Full TypeScript coverage
@@ -494,7 +485,7 @@ MIT
 ## 🔗 Resources
 
 - [Amoy PolygonScan](https://amoy.polygonscan.com/)
-- [Sepolia Etherscan](https://sepolia.etherscan.io/)
+- [PolygonScan](https://polygonscan.com/)
 - [Hardhat Docs](https://hardhat.org/docs)
 - [Viem Docs](https://viem.sh/)
 - [OpenZeppelin](https://docs.openzeppelin.com/contracts)
@@ -504,4 +495,4 @@ MIT
 
 **Built with**: Hardhat + Viem + OpenZeppelin v5.x + H3 Indexing
 
-**Status**: ✅ Amoy Testnet (Latest) | ✅ 187 Tests Passing | ✅ Production Ready
+**Status**: ✅ Polygon Mainnet V2 (since 2026-11-20; V1 since 2026-06-08) | ✅ Amoy Testnet V5.0

@@ -64,14 +64,6 @@ export const debugLog = (message: string, data?: unknown): void => {
   }
 };
 
-export const debugLogGroup = (title: string, callback: () => void): void => {
-  if (isDebugEnabled()) {
-    console.group(title);
-    callback();
-    console.groupEnd();
-  }
-};
-
 export const debugLogState = (
   label: string,
   manualText: string,

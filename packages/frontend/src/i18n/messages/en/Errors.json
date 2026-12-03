@@ -1,0 +1,67 @@
+{
+  "minting": {
+    "API_ERROR": "Server error. Please try again later.",
+    "NETWORK_ERROR": "Network error. Please check your connection.",
+    "VALIDATION_ERROR": "Invalid input. Please check your data.",
+    "WALLET_REJECTED": "Transaction cancelled.",
+    "INSUFFICIENT_FUNDS": "Insufficient funds for gas. Please add POL to your wallet.",
+    "H3_MISMATCH": "Security error: Location verification failed.",
+    "SIGNATURE_INVALID": "Signature error. Please try again.",
+    "SIGNATURE_MALFORMED": "The mint authorization data was malformed. Please reload the page and try again.",
+    "TOKEN_EXISTS": "An NFT already exists at this location.",
+    "TREE_FULL": "This tree has reached its maximum number of references. Mint from a different parent token.",
+    "CONTRACT_PAUSED": "Minting is temporarily paused. Please try again later.",
+    "CONTRACT_ERROR": "Transaction failed. Please try again.",
+    "CONTRACT_MISMATCH": "Contract version mismatch. Please reload the page; if the problem persists, contact the developer.",
+    "RPC_ERROR": "Network communication error. Please try again.",
+    "TIMEOUT": "Request timed out. Please try again.",
+    "CANCELLED": "An error occurred. Please try again.",
+    "AUTH_REQUIRED": "We could not verify your session. Please reconnect your wallet and try again.",
+    "AUTH_UNAVAILABLE": "Sign-in is temporarily unavailable. Please wait a moment and try again.",
+    "WALLET_RESPONSE_LOST": "Your wallet did not report the transaction result, and this mint authorization can no longer be used. Open your wallet to dismiss any pending request, then try minting again.",
+    "UNKNOWN_ERROR": "An error occurred. Please try again."
+  },
+  "transaction": {
+    "reverted": "The transaction was mined but reverted. The NFT was not minted.",
+    "cancelled": "The transaction was cancelled in your wallet. The NFT was not minted.",
+    "expired": "The transaction could not be confirmed before its mint authorization expired. It can no longer mint this NFT.",
+    "superseded": "The wallet nonce or location changed while the receipt was unavailable. Refresh before trying again.",
+    "replaced": "The mint transaction was replaced by another transaction. The NFT was not minted.",
+    "statusUnknown": "The transaction status could not be confirmed. Do not submit it again yet; check your wallet and retry the status check.",
+    "slow": "Transaction is taking longer than expected. You can check the status in your wallet.",
+    "verifying": "Verifying the mint result on-chain..."
+  },
+  "mint": {
+    "inProgress": "A minting transaction is already in progress",
+    "alreadyPending": "Transaction already pending",
+    "missingReference": "Please enter a reference token ID"
+  },
+  "wallet": {
+    "connectFirst": "Please connect your wallet first"
+  },
+  "retry": {
+    "signature": "Mint authorization is temporarily unavailable. Retry manually after the waiting period.",
+    "authStatus": "Authentication status is temporarily unavailable. Please retry when the wait ends.",
+    "auth": "Authentication is temporarily unavailable. Please retry when the wait ends."
+  },
+  "auth": {
+    "sessionExpired": "Your session has expired. Please reconnect your wallet.",
+    "signedIn": "Successfully authenticated with wallet!",
+    "signedOut": "Logged out successfully",
+    "signOutUnconfirmed": "Sign-out could not be confirmed. Please try again.",
+    "failed": {
+      "default": "Authentication failed: {detail}",
+      "timeout": "Authentication failed: {detail}",
+      "nonceFetch": "Authentication failed: {detail}",
+      "NONCE_EXPIRED": "Authentication failed: {detail}",
+      "INTERNAL_ERROR": "Authentication failed: {detail}"
+    }
+  },
+  "signals": {
+    "EMPTY_MESSAGE": "{detail}",
+    "PARENT_TOO_FAR": "{detail}",
+    "PARENT_NOT_FOUND": "{detail}",
+    "IDEMPOTENCY_RESULT_GONE": "{detail}",
+    "INTERNAL_ERROR": "{detail}"
+  }
+}

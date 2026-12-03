@@ -1,7 +1,8 @@
 'use client';
 
+import { useLocale, useTranslations } from 'next-intl';
 import React from 'react';
-import Link from 'next/link';
+import { Link } from '@/i18n/navigation';
 import { BranchIcon } from '@/components/ui/Icons/BranchIcon';
 import { MAX_TOKEN_INDEX_PER_TREE } from '@/constants';
 
@@ -18,6 +19,9 @@ export const TreeInfoBar: React.FC<TreeInfoBarProps> = ({
   chain,
   address,
 }) => {
+  const t = useTranslations('Item.tree');
+  const locale = useLocale();
+  const index = Math.max(0, totalTokens - 1);
   return (
     <div className="relative z-[2] bg-white px-8 py-3">
       <div
@@ -29,14 +33,13 @@ export const TreeInfoBar: React.FC<TreeInfoBarProps> = ({
           className="flex items-center gap-1 text-gray-600 hover:text-gray-900 transition-colors font-mono text-sm [text-box:trim-both_cap_alphabetic]"
         >
           <BranchIcon size={16} className="text-gray-500" />
-          Tree #{treeId}
+          {t('link', { treeId })}
         </Link>
         <span
           className="font-mono text-sm text-gray-500 [text-box:trim-both_cap_alphabetic]"
-          aria-label={`${Math.max(0, totalTokens - 1)} of ${MAX_TOKEN_INDEX_PER_TREE} max index in this tree`}
+          aria-label={t('aria.index', { index, max: MAX_TOKEN_INDEX_PER_TREE })}
         >
-          {Math.max(0, totalTokens - 1).toLocaleString()} /{' '}
-          {MAX_TOKEN_INDEX_PER_TREE.toLocaleString()}
+          {index.toLocaleString(locale)} / {MAX_TOKEN_INDEX_PER_TREE.toLocaleString(locale)}
         </span>
       </div>
     </div>

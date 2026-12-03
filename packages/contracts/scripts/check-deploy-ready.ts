@@ -2,18 +2,11 @@ import { ethers } from 'hardhat';
 import hre from 'hardhat';
 import {
   DEPLOY_GAS_TOTAL,
+  KEYLESS_RPC_WARNING,
   RECOMMENDED_MAINNET_BALANCE_WEI,
-  classifyMainnetBalance,
+  classifyDeployBalance,
+  isKeylessRpcUrl,
 } from './deploy-gas';
-
-// Chain name mapping (same as deploy.ts)
-const CHAIN_NAMES: Record<string, string> = {
-  amoy: 'amoy',
-  polygon: 'polygon',
-  sepolia: 'sepolia',
-  hardhat: 'amoy',
-  localhost: 'amoy',
-};
 
 async function main() {
   console.log('\n' + '='.repeat(70));
@@ -21,13 +14,12 @@ async function main() {
   console.log('='.repeat(70));
 
   const networkName = hre.network.name;
-  const chainName = CHAIN_NAMES[networkName] || networkName;
 
   const errors: string[] = [];
   const warnings: string[] = [];
 
   // hardhat.config.ts maps PRIVATE_KEY into `accounts` ONLY for
-  // sepolia / polygon / amoy. `hardhat` (in-process) and `localhost`
+  // polygon / amoy. `hardhat` (in-process) and `localhost`
   // use hardhat's default test mnemonic regardless of PRIVATE_KEY.
   // Match deploy.ts: treat those two as local dev and use
   // getSigners()-based deployer derivation there.
@@ -70,7 +62,7 @@ async function main() {
     }
     deployerAddress = ethers.getAddress(ledgerAccountRaw); // checksummed
   } else {
-    // PRIVATE_KEY-authoritative network (sepolia / amoy / polygon).
+    // PRIVATE_KEY-authoritative network (amoy / polygon).
     // Issue #151 / PR #152 follow-up: derive the deployer address LOCALLY
     // from PRIVATE_KEY (pure secp256k1 math, no provider) so the
     // INITIAL_AUTHORIZED_SIGNER guard below can fail-fast with NO RPC
@@ -177,7 +169,7 @@ async function main() {
 
   // Issue #188: creator-fee enforcement decision gate (env-only, no RPC). The
   // enforce/no-enforce go/no-go MUST be made explicitly at the mainnet deploy —
-  // the only low-cost window (immutable contract, ~457B size headroom). See
+  // the only low-cost window (the contract cannot be changed after deploy). See
   // CREATOR_FEE_ENFORCEMENT.md. deploy.ts mirrors this guard so a direct
   // `deploy:polygon` (which skips check:polygon) still fails fast.
   const enforcementDecision = (process.env.ENFORCEMENT_DECISION || '').trim();
@@ -239,7 +231,6 @@ async function main() {
   const balance = await ethers.provider.getBalance(deployerAddress);
 
   console.log('\n  Network:  ', networkName, `(Chain ID: ${chainId})`);
-  console.log('  Chain Name:', chainName);
   console.log('  Deployer: ', deployerAddress);
   console.log('  Balance:  ', ethers.formatEther(balance), 'POL');
 
@@ -260,29 +251,18 @@ async function main() {
     }
   }
 
-  // 2. Check balance.
-  //   Testnet keeps a small static floor. Mainnet is handled by the gas-aware
-  //   verdict in section 5 (Issue #227) — the prior static "1 POL" floor
-  //   under-funded a real ~13.31M-gas deploy (the Mainnet launch cost ~4.18 POL
-  //   at ~314 gwei, and 1 POL only covers ~75 gwei).
-  const MIN_BALANCE_TESTNET = ethers.parseEther('0.1');
-
+  // 2. Check balance. Zero is always an error; whether a non-zero balance is ENOUGH is
+  //   decided in section 5 from the live fee and DEPLOY_GAS_TOTAL, on every network.
+  //   (Static floors went stale twice: "1 POL" under-funded the V1 mainnet deploy, and
+  //   the testnet "0.1 POL" covers only a fraction of the V2 suite at Amoy's usual fee.)
   if (balance === 0n) {
     errors.push('Deployer account has zero balance');
-  } else if (!isMainnet && balance < MIN_BALANCE_TESTNET) {
-    errors.push(
-      `Insufficient balance: ${ethers.formatEther(balance)}, need at least ${ethers.formatEther(MIN_BALANCE_TESTNET)}`,
-    );
   }
 
-  // 3. Check RPC URL for mainnet
-  if (isMainnet) {
-    const rpcUrl = process.env.POLYGON_RPC_URL || '';
-    if (!rpcUrl || rpcUrl === 'https://polygon-rpc.com') {
-      warnings.push(
-        'POLYGON_RPC_URL is using public RPC. Alchemy is recommended for mainnet reliability.',
-      );
-    }
+  // 3. Check RPC URL for mainnet. Unset never gets here (hardhat.config.ts stops every
+  //    `--network polygon` command, Issue #438); warn when the URL carries no API key.
+  if (isMainnet && isKeylessRpcUrl(process.env.POLYGON_RPC_URL || '')) {
+    warnings.push(KEYLESS_RPC_WARNING);
   }
 
   // 4. Check ETHERSCAN_API_KEY
@@ -315,8 +295,10 @@ async function main() {
   // Issue #227: mainnet deploy-cost vs balance. Runs OUTSIDE the try/catch so a
   // getFeeData() exception (feePerGas === null) still routes through the
   // cannot-project hard floor rather than leaving the balance unguarded.
-  if (isMainnet && balance > 0n) {
-    const verdict = classifyMainnetBalance(balance, feePerGas);
+  //   The rule (what is an error or a warning on which network) lives in
+  //   classifyDeployBalance; this block only words the verdict.
+  if (balance > 0n) {
+    const verdict = classifyDeployBalance(balance, feePerGas, isMainnet);
     const balPol = ethers.formatEther(balance);
     const projPol = verdict.projectedWei !== null ? ethers.formatEther(verdict.projectedWei) : null;
     const feeGwei = feePerGas !== null ? (Number(feePerGas) / 1e9).toFixed(2) : null;
@@ -329,7 +311,12 @@ async function main() {
           `(upper-bound projection). Fund more or wait for lower gas. See DEPLOYMENT.md §1.1.`,
       );
     } else if (verdict.reasons.includes('cannot-project')) {
-      if (verdict.level === 'error') {
+      if (verdict.reasons.includes('unverified')) {
+        errors.push(
+          `Cannot project deploy cost (fee/gas price unavailable), so the balance ${balPol} POL ` +
+            `could not be checked. Retry with a working RPC. See DEPLOYMENT.md §1.1.`,
+        );
+      } else if (verdict.level === 'error') {
         errors.push(
           `Cannot project deploy cost (fee/gas price unavailable) and balance ${balPol} POL is below ` +
             `the ${guidePol} POL guideline. Fund ≥ ${guidePol} POL or retry with a working RPC. ` +

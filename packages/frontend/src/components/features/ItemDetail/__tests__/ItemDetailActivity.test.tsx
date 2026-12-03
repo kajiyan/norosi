@@ -1,4 +1,6 @@
 import { render, screen } from '@testing-library/react';
+import { NextIntlClientProvider } from 'next-intl';
+import { clientMessages } from '@/i18n/messages';
 import { ItemDetailActivity } from '../ItemDetailActivity';
 import type { TokenActivity, MintEvent, TransferEvent } from '@/hooks/useTokenDetail';
 
@@ -53,5 +55,18 @@ describe('ItemDetailActivity', () => {
     render(<ItemDetailActivity activity={{ mintEvent, transferEvents: [transferEvent] }} />);
     expect(screen.getByText('Minted')).toBeInTheDocument();
     expect(screen.getByText('Transferred')).toBeInTheDocument();
+  });
+
+  it('renders in Japanese under the ja catalog', () => {
+    render(
+      <NextIntlClientProvider locale="ja" messages={clientMessages('ja')}>
+        <ItemDetailActivity activity={{ mintEvent, transferEvents: [transferEvent] }} />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByRole('heading', { name: 'アクティビティ' })).toBeInTheDocument();
+    expect(screen.getByText('ミント')).toBeInTheDocument();
+    expect(screen.getByText('0x1111...1111へ')).toBeInTheDocument();
+    expect(screen.getByText('転送')).toBeInTheDocument();
+    expect(screen.getAllByText(/^\d+(分|時間|日|か月|年)前$|^たったいま$/)).toHaveLength(2);
   });
 });

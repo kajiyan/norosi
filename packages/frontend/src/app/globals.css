@@ -58,8 +58,23 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter), "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  /* Inter for English; on Japanese pages --font-ja-lead (below) puts the Japanese fonts first.
+     The rest is ICS MEDIA's recommended stack (https://ics.media/entry/200317/, 2026-01):
+     Latin fonts, then Hiragino and Noto Sans JP, no Yu Gothic or Meiryo, and Android's default
+     sans-serif. No web fonts besides Inter. */
+  --font-sans: var(--font-ja-lead,) var(--font-inter), "Helvetica Neue", Arial, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", sans-serif;
   --font-mono: var(--font-geist-mono);
+
+  /* Bar center icon (SmokeRiseIcon): scroll the periodic smoke wave up by exactly one
+     period (8 viewBox units) so the loop is seamless. Declared in @theme so Tailwind
+     emits the keyframes with the `animate-smoke-rise` utility (plain top-level
+     @keyframes only referenced inside an arbitrary `animate-[…]` value get pruned). */
+  --animate-smoke-rise: smoke-rise 1.6s linear infinite;
+  @keyframes smoke-rise {
+    to {
+      transform: translateY(-8px);
+    }
+  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -96,17 +111,45 @@ body {
   color: var(--foreground);
 }
 
+/* The bottom inset the floating Bar sits above (ui/Bar, getBarClearance). Opened from the
+   home screen there is no browser toolbar, so on the viewport-fit=cover routes (map, AR)
+   the inset is the home indicator's ~34px while it is 0 on the other routes, and the Bar
+   moved between pages. A home-screen app keeps it 24px (8px + the Bar's 16px) above the
+   screen edge on every route, which keeps the center button clear of the home indicator. */
+:root {
+  --bar-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (display-mode: standalone) {
+  :root {
+    --bar-safe-bottom: 8px;
+  }
+}
+
+/* Inter draws "…" (U+2026) low on the baseline; Japanese text wants the centered 三点リーダ
+   of a Japanese font. This face covers U+2026 only and leads --font-ja-lead, so it still
+   applies where none of the named Japanese fonts exist (Android). */
+@font-face {
+  font-family: "NOROSI JA Ellipsis";
+  src: local("Hiragino Sans W3"), local("HiraginoSans-W3"), local("Hiragino Kaku Gothic ProN W3"), local("HiraKakuProN-W3"), local("Noto Sans CJK JP Regular"), local("NotoSansCJKjp-Regular"), local("Noto Sans JP Regular"), local("NotoSansJP-Regular"), local("Yu Gothic UI Regular"), local("YuGothicUI-Regular"), local("Meiryo");
+  unicode-range: U+2026;
+}
+
+/* Japanese pages draw Latin letters and digits with the Japanese font too. Inter (or any Latin
+   font) at font-medium looks heavier than the Japanese text beside it: Hiragino on iOS has no
+   medium weight, so 500 falls back to W3. */
+:root:lang(ja) {
+  --font-ja-lead: "NOROSI JA Ellipsis", "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP",;
+}
+
 /* Font utilities */
 .font-norosi {
   font-family: var(--font-norosi-icon), sans-serif;
 }
 
+/* The datetime face is a Latin-only subset. With the generic family last, the Japanese
+   clock's 年月日曜 fall back to a sans-serif (gothic) system font. */
 .font-datetime {
-  font-family: var(--font-datetime, monospace);
-}
-
-.font-system {
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+  font-family: var(--font-datetime, monospace), sans-serif;
 }
 
 /* Custom spacing utilities for Button design system (Tailwind v4) */
@@ -270,4 +313,22 @@ div[class*="iekbcc0"][class*="ju367v"] {
 @keyframes signal-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
+}
+
+/* AR scene parked off-route (ARView8 Navigation contract, Issue #386): the 8th Wall
+   xrextras overlays live directly under <body>, outside the hidden scene host, so
+   hide them while the scene is parked or they cover the Map / other routes. */
+html.ar8-parked #loadingContainer,
+html.ar8-parked #almostthereContainer,
+html.ar8-parked #runtimeErrorContainer,
+/* The permission / link-out panels are children of #loadingContainer today; listed
+   so a future xrextras that hoists them stays covered (Apple + Android variants). */
+html.ar8-parked [id$='PermissionsErrorApple'],
+html.ar8-parked [id$='PermissionsErrorAndroid'],
+html.ar8-parked #deviceMotionErrorApple,
+html.ar8-parked #userPromptError,
+html.ar8-parked #linkOutViewAndroid,
+html.ar8-parked #copyLinkViewAndroid,
+html.ar8-parked .prompt-box-8w {
+  display: none !important;
 }

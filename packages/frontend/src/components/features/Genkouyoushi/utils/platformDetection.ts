@@ -73,17 +73,6 @@ export const isIOS = (): boolean => {
 };
 
 /**
- * beforeinput の preventDefault() が信頼できるかどうか
- *
- * Android Chrome/WebView では IME 入力時に insertCompositionText が
- * non-cancelable であるため、preventDefault() が効かない
- */
-export const isBeforeInputReliable = (): boolean => {
-  // Android Chrome/WebView では信頼できない
-  return !isAndroidChrome() && !isAndroidWebView();
-};
-
-/**
  * キャッシュされたプラットフォーム情報
  * 毎回 UserAgent をパースするのを避けるため
  */
@@ -91,7 +80,6 @@ let cachedPlatformInfo: {
   isAndroid: boolean;
   isAndroidChrome: boolean;
   isAndroidWebView: boolean;
-  isBeforeInputReliable: boolean;
   isIOS: boolean;
 } | null = null;
 
@@ -110,7 +98,6 @@ export const getPlatformInfo = () => {
     isAndroid: isAndroid(),
     isAndroidChrome: isAndroidChrome(),
     isAndroidWebView: isAndroidWebView(),
-    isBeforeInputReliable: isBeforeInputReliable(),
     isIOS: isIOS(),
   };
 

@@ -19,7 +19,7 @@ import {
 /** Whole-capture budget owned by the provider. Must exceed the util's per-tile timeout. */
 const JOB_TIMEOUT_MS = 8000;
 
-/** Options with every optional field resolved (pixelRatio defaults to 1 for legacy callers). */
+/** Options with every optional field resolved. */
 type NormalizedCaptureOptions = CaptureOptions & {
   bearing: number;
   pitch: number;
@@ -286,7 +286,6 @@ export const MapCaptureProvider: React.FC<MapCaptureProviderProps> = memo(
       clearCache,
       isReady,
       isProcessing,
-      error: null,
     };
 
     return <MapCaptureContext.Provider value={value}>{children}</MapCaptureContext.Provider>;

@@ -14,10 +14,17 @@ var mockAddToast: jest.Mock;
 jest.mock('@/components/ui/Toast', () => ({
   useToast: () => ({ addToast: mockAddToast }),
 }));
+const retryMetaMaskHandoffMock = jest.fn();
+const dismissMetaMaskHandoffMock = jest.fn();
+jest.mock('@/lib/wallet/metaMaskHandoff', () => ({
+  beginMetaMaskRequest: () => 7,
+  retryMetaMaskHandoff: (token?: number) => retryMetaMaskHandoffMock(token),
+  dismissMetaMaskHandoff: (token?: number) => dismissMetaMaskHandoffMock(token),
+}));
 
 const TARGET = getChainId(); // 80002 (テスト環境の deploy target)
 const WRONG_CHAIN = 137;
-const { REVERIFY_MS, POLL_MS } = TARGET_CHAIN_SWITCH_TIMING;
+const { REVERIFY_MS, POLL_MS, WAIT_CEILING_MS } = TARGET_CHAIN_SWITCH_TIMING;
 
 const setSwitch = (switchChainAsync: jest.Mock) => {
   (useSwitchChain as jest.Mock).mockReturnValue({ switchChainAsync, isPending: false });
@@ -212,6 +219,183 @@ describe('useTargetChainSwitch', () => {
       await p;
     });
 
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('SDK の応答が返らなくても connection が target に同期したらロック解除（トーストなし）', async () => {
+    // モバイルでディープリンクが落ちた形: ウォレット側では切替済みだが切替要求は永久 pending
+    let rejectSwitch!: (err: Error) => void;
+    const pending = new Promise<void>((_, reject) => {
+      rejectSwitch = reject;
+    });
+    setSwitch(jest.fn().mockReturnValue(pending));
+    const { result } = renderHook(() => useTargetChainSwitch());
+
+    let p: Promise<void> = Promise.resolve();
+    act(() => {
+      p = result.current.onSwitchNetwork();
+    });
+    await flush();
+    expect(result.current.isSwitching).toBe(true);
+
+    setWalletChain(TARGET);
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(POLL_MS);
+      await p;
+    });
+    expect(result.current.isSwitching).toBe(false);
+    expect(mockAddToast).not.toHaveBeenCalled();
+
+    // 遅れて届いた reject は無視される（unhandled にもならない）
+    await act(async () => {
+      rejectSwitch(new Error('late'));
+      await jest.advanceTimersByTimeAsync(0);
+    });
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('応答も同期も無いまま WAIT_CEILING_MS を超えたら warning トーストでロック解除（永久ロックしない）', async () => {
+    setSwitch(jest.fn().mockReturnValue(new Promise<void>(() => {})));
+    const { result } = renderHook(() => useTargetChainSwitch());
+
+    let p: Promise<void> = Promise.resolve();
+    act(() => {
+      p = result.current.onSwitchNetwork();
+    });
+    await flush();
+    expect(result.current.isSwitching).toBe(true);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(WAIT_CEILING_MS);
+      await p;
+    });
+    expect(result.current.isSwitching).toBe(false);
+    expect(mockAddToast).toHaveBeenCalledTimes(1);
+    expect(mockAddToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+  });
+
+  it('上限後の再タップは新しい要求を出さず同じ要求を待ち直し、ウォレットを前面に出す（二重プロンプトにしない）', async () => {
+    let resolveSwitch!: () => void;
+    const switchChainAsync = jest.fn().mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveSwitch = resolve;
+      }),
+    );
+    setSwitch(switchChainAsync);
+    const { result } = renderHook(() => useTargetChainSwitch());
+
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.onSwitchNetwork();
+    });
+    await flush();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(WAIT_CEILING_MS);
+      await first;
+    });
+    expect(result.current.isSwitching).toBe(false);
+    expect(mockAddToast).toHaveBeenCalledTimes(1);
+
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      second = result.current.onSwitchNetwork();
+    });
+    await flush();
+    expect(switchChainAsync).toHaveBeenCalledTimes(1);
+    expect(retryMetaMaskHandoffMock).toHaveBeenCalledTimes(1);
+    expect(retryMetaMaskHandoffMock).toHaveBeenCalledWith(7); // this request's own card
+    expect(result.current.isSwitching).toBe(true);
+
+    // The wallet finally answers the ORIGINAL request: the re-wait ends cleanly.
+    await act(async () => {
+      resolveSwitch();
+      await jest.advanceTimersByTimeAsync(0);
+      await second;
+    });
+    expect(result.current.isSwitching).toBe(false);
+    expect(mockAddToast).toHaveBeenCalledTimes(1); // no error toast
+  });
+
+  it('同期で到達したら要求は終わり: カードを消し、ウォレットが再び外れた後のタップは新しい要求を出す', async () => {
+    const switchChainAsync = jest.fn().mockReturnValue(new Promise<void>(() => {})); // SDK silent
+    setSwitch(switchChainAsync);
+    const { result } = renderHook(() => useTargetChainSwitch());
+
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.onSwitchNetwork();
+    });
+    await flush();
+    setWalletChain(TARGET);
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(POLL_MS);
+      await first;
+    });
+    expect(result.current.isSwitching).toBe(false);
+    expect(dismissMetaMaskHandoffMock).toHaveBeenCalledWith(7);
+
+    // The wallet moves off the target again while the first SDK answer never came: the
+    // next tap must ask the wallet anew (the old request is not reused).
+    setWalletChain(WRONG_CHAIN);
+    act(() => {
+      void result.current.onSwitchNetwork();
+    });
+    await flush();
+    expect(switchChainAsync).toHaveBeenCalledTimes(2);
+    expect(result.current.isSwitching).toBe(true);
+  });
+
+  // One hook per case: onSwitchNetwork captures switchChainAsync at render time, so a
+  // later setSwitch() would not reach an already-rendered hook.
+  it('resolve で応答したらカードを消す', async () => {
+    setSwitch(jest.fn().mockResolvedValue(undefined));
+    const { result } = renderHook(() => useTargetChainSwitch());
+    await act(async () => {
+      await result.current.onSwitchNetwork();
+    });
+    expect(dismissMetaMaskHandoffMock).toHaveBeenCalledWith(7);
+  });
+
+  it('reject で応答してもカードを消す', async () => {
+    setSwitch(jest.fn().mockRejectedValue(new Error('boom')));
+    const { result } = renderHook(() => useTargetChainSwitch());
+    let p: Promise<void> = Promise.resolve();
+    act(() => {
+      p = result.current.onSwitchNetwork();
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(REVERIFY_MS + POLL_MS);
+      await p;
+    });
+    expect(dismissMetaMaskHandoffMock).toHaveBeenCalledWith(7);
+  });
+
+  it('上限で待ちを打ち切ってもカードは残す（要求はまだ MetaMask に残っている）', async () => {
+    setSwitch(jest.fn().mockReturnValue(new Promise<void>(() => {})));
+    const { result } = renderHook(() => useTargetChainSwitch());
+    let p: Promise<void> = Promise.resolve();
+    act(() => {
+      p = result.current.onSwitchNetwork();
+    });
+    await flush();
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(WAIT_CEILING_MS);
+      await p;
+    });
+    expect(dismissMetaMaskHandoffMock).not.toHaveBeenCalled();
+  });
+
+  it('connection が既に target なら要求を出さない（古い wrong-network UI からのタップ）', async () => {
+    const switchChainAsync = jest.fn().mockResolvedValue(undefined);
+    setSwitch(switchChainAsync);
+    setWalletChain(TARGET);
+    const { result } = renderHook(() => useTargetChainSwitch());
+
+    await act(async () => {
+      await result.current.onSwitchNetwork();
+    });
+    expect(switchChainAsync).not.toHaveBeenCalled();
+    expect(result.current.isSwitching).toBe(false);
     expect(mockAddToast).not.toHaveBeenCalled();
   });
 });

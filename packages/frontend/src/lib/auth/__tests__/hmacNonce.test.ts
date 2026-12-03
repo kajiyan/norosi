@@ -78,8 +78,28 @@ describe('hmacNonce', () => {
       const result = verifyHmacNonce(nonce);
       assertInvalidNonce(result);
       expect(result.error).toBe('Nonce expired');
+      // Its own reason, so /api/auth/verify can return code NONCE_EXPIRED (#50 PR9b).
+      expect(result.reason).toBe('expired');
 
       Date.now = realDateNow;
+    });
+
+    it('treats a future-dated nonce as invalid, not expired', () => {
+      const realDateNow = Date.now;
+      try {
+        const mockTime = 1700000000000;
+        Date.now = jest.fn(() => mockTime);
+        const nonce = generateHmacNonce();
+
+        // Verified a minute "before" it was issued (another instance's clock runs ahead).
+        Date.now = jest.fn(() => mockTime - 60 * 1000);
+        const result = verifyHmacNonce(nonce);
+        assertInvalidNonce(result);
+        expect(result.reason).toBe('invalid');
+        expect(result.error).toBe('Nonce expired');
+      } finally {
+        Date.now = realDateNow;
+      }
     });
 
     it('should accept a nonce within TTL', () => {

@@ -3,7 +3,11 @@ import { waitFor } from '@testing-library/react';
 import { getAccount } from '@wagmi/core';
 import { weatherTriggerMiddleware } from '../weatherTriggerMiddleware';
 import weatherReducer, { clearWeather, fetchWeather } from '@/lib/slices/weatherSlice';
-import sensorReducer, { updateGpsPosition, type GpsPosition } from '@/lib/slices/sensorSlice';
+import sensorReducer, {
+  fetchCurrentLocation,
+  updateGpsPosition,
+  type GpsPosition,
+} from '@/lib/slices/sensorSlice';
 
 // jest.config.mjs moduleNameMapper -> src/__mocks__/wagmiCore.ts.
 // The default mock exports `getAccount` returning `isConnected: false`.
@@ -275,6 +279,89 @@ describe('weatherTriggerMiddleware', () => {
     });
 
     await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
+  });
+
+  describe('after a "could not be fetched" answer', () => {
+    // Every mint / relay form opening ends in this action, as do the GPS button and Retry.
+    const fix = (position: GpsPosition) => fetchCurrentLocation.fulfilled(position, 'fix');
+    const elsewhere: GpsPosition = { ...sampleGps, latitude: 35.1, longitude: 139.1 };
+
+    // Stores the session's first answer as if it had arrived `ageMs` ago.
+    const answered = (
+      store: ReturnType<typeof makeStore>,
+      colorIndexSource: 'api' | 'cache' | 'seasonal_default',
+      ageMs: number,
+    ) => {
+      const args = { lat: sampleGps.latitude, lon: sampleGps.longitude };
+      store.dispatch(fetchWeather.pending('first', args));
+      store.dispatch(
+        fetchWeather.fulfilled(
+          {
+            colorIndex: colorIndexSource === 'seasonal_default' ? 13 : 0,
+            colorIndexSource,
+            location: args,
+            timestamp: Date.now() - ageMs,
+          },
+          'first',
+          args,
+        ),
+      );
+    };
+
+    beforeEach(() => mockedGetAccount.mockReturnValue(connectedAccount));
+
+    it('asks again with the position of a fix the user asked for', async () => {
+      const store = makeStore();
+      answered(store, 'seasonal_default', 60_000);
+
+      store.dispatch(fix(elsewhere));
+
+      await waitFor(() => expect(store.getState().weather.colorIndex).toBe(0));
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      const [, init] = (global.fetch as jest.Mock).mock.calls[0];
+      expect(JSON.parse(init.body)).toEqual({
+        latitude: elsewhere.latitude,
+        longitude: elsewhere.longitude,
+      });
+    });
+
+    it('asks again at most once a minute after an answer, however often the form opens', async () => {
+      const store = makeStore();
+      answered(store, 'seasonal_default', 60_000);
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ colorIndex: 13, colorIndexSource: 'seasonal_default' }),
+      });
+
+      for (let i = 0; i < 11; i++) {
+        store.dispatch(fix(sampleGps));
+        await waitFor(() => expect(store.getState().weather.loading).toBe(false));
+      }
+
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      // Settled in the middleware: no thunk is dispatched only for the slice to reject it.
+      expect(countLogsByMessage('[weatherSlice]', 'Skipped: already fetched')).toBe(0);
+    });
+
+    it('does not ask again on an auto-tracking update', () => {
+      const store = makeStore();
+      answered(store, 'seasonal_default', 60_000);
+
+      store.dispatch(updateGpsPosition(elsewhere));
+
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each(['api', 'cache'] as const)('does not ask again after a real (%s) answer', (source) => {
+      const store = makeStore();
+      answered(store, source, 60_000);
+
+      store.dispatch(fix(elsewhere));
+
+      expect(global.fetch).not.toHaveBeenCalled();
+      // Settled here, without a thunk dispatch for the slice's condition to reject.
+      expect(countLogsByMessage('[weatherSlice]', 'Skipped: already fetched')).toBe(0);
+    });
   });
 
   it('keeps one-shot suppression state independent between store instances', () => {

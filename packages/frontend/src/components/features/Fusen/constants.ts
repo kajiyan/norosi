@@ -74,15 +74,3 @@ export const FUSEN_SIZE_CONFIG = {
     footerLetterSpacing: number;
   }
 >;
-
-/**
- * Fusen コンポーネントのデザイントークン
- */
-export const FUSEN_TOKENS = {
-  /** カラートークン */
-  colors: {
-    text: '#0c0a09', // Colors/Stone/950
-    border: '#57534e', // Colors/Stone/600
-    background: '#ffffff', // Colors/White/100%
-  },
-} as const;

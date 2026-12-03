@@ -56,9 +56,6 @@ jest.mock('@/lib/slices/nftMapSlice', () => ({
 jest.mock('@/lib/slices/signalSlice', () => ({
   insertSignal: (s: unknown) => ({ type: 'signal/insert', payload: s }),
 }));
-jest.mock('@/lib/slices/appSlice', () => ({
-  setMintAnimationActive: (b: unknown) => ({ type: 'app/anim', payload: b }),
-}));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
 jest.mock('@/utils', () => ({
   calculateH3Indices: () => ({ h3r6: '', h3r8: '', h3r10: '', h3r12: '' }),
@@ -94,7 +91,12 @@ jest.mock('@/hooks', () => ({
     transactionStatusUnknown: null,
     recheckTransactionStatus: jest.fn(),
   }),
-  useSiweAuth: () => ({ isAuthenticated: mockIsAuthenticated, authenticate: authenticateMock }),
+  useSiweAuth: () => ({
+    isAuthenticated: mockIsAuthenticated,
+    isAuthenticating: false,
+    authenticate: authenticateMock,
+    cancelAuthentication: jest.fn(),
+  }),
 }));
 // useTargetChainSwitch is imported directly (not via '@/hooks'); stub it so this
 // test doesn't need a ToastProvider (the real hook calls useToast).
@@ -169,12 +171,34 @@ jest.mock('@/components/features/MintDialogContent', () => {
     },
   };
 });
-jest.mock('@/components/features/RelayMintDialogContent', () => ({
-  RelayMintDialogContent: (props: { isOnChain: boolean }) => {
-    mockRelayProps = props;
-    return null;
-  },
-}));
+// リレー（一時投稿のリレー）の画面も、送信ボタンと prepareSubmit ハンドルだけのスタブにする
+jest.mock('@/components/features/RelayMintDialogContent', () => {
+  const ReactActual = jest.requireActual<typeof import('react')>('react');
+  return {
+    RelayMintDialogContent: (props: {
+      isOpen: boolean;
+      isOnChain: boolean;
+      onSubmit: () => void;
+      canSubmit: boolean;
+      genkouyoushiRef?: React.Ref<{ prepareSubmit: () => Promise<string> }>;
+      onDraftStateChange?: (b: boolean) => void;
+    }) => {
+      mockRelayProps = props;
+      ReactActual.useImperativeHandle(
+        props.genkouyoushiRef ?? null,
+        () => ({ prepareSubmit: (...args: unknown[]) => mockPrepareSubmit(...args) }),
+        [],
+      );
+      if (!props.isOpen) return null;
+      return (
+        <div>
+          <button data-testid="draft-on" onClick={() => props.onDraftStateChange?.(true)} />
+          <button data-testid="submit" disabled={!props.canSubmit} onClick={props.onSubmit} />
+        </div>
+      );
+    },
+  };
+});
 
 import NewMintModal from '../NewMintModal';
 
@@ -327,15 +351,14 @@ describe('NewMintModal × prepareSubmit 統合', () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any;
 
-    // isConnected=true / forceTemporaryPost=false → on-chain 判定 (isOnChainSubmit)
-    // は effectiveSignalParent(sig_ 接頭辞) に依存。ignoreParent=true で chainMode=false から開始
+    // isConnected=true → on-chain 判定 (isOnChainSubmit) は signal 親(sig_ 接頭辞)が
+    // 範囲内かどうかに依存。isParentInRange=false で chainMode=false から開始
     const { rerender } = render(
       <NewMintModal
         isOpen
         onClose={jest.fn()}
         selectedToken={selectedToken}
-        isParentInRange
-        ignoreParent
+        isParentInRange={false}
       />,
     );
     act(() => {
@@ -343,16 +366,10 @@ describe('NewMintModal × prepareSubmit 統合', () => {
     });
     clickSubmit();
 
-    // ignoreParent を外す → effectiveSignalParent=true → isChainMode=true →
+    // 親が範囲内に入る → isChainMode=true →
     // layout effect が submitEpochRef を進め、await 後の世代照合で送信が中止される
     rerender(
-      <NewMintModal
-        isOpen
-        onClose={jest.fn()}
-        selectedToken={selectedToken}
-        isParentInRange
-        ignoreParent={false}
-      />,
+      <NewMintModal isOpen onClose={jest.fn()} selectedToken={selectedToken} isParentInRange />,
     );
 
     await act(async () => {
@@ -388,76 +405,153 @@ describe('NewMintModal × prepareSubmit 統合', () => {
   });
 });
 
-describe('submitEpochRef: 親トークンの参照 identity（5巡目レビュー修正）', () => {
-  // isConnected=true + NFT 親（sig_ 接頭辞なし）+ inRange → isOnChainSubmit=true →
-  // isChainMode=false のまま親だけ差し替わるシナリオ（epoch が id を見ないと素通りする）
-  const nftParent = (id: string) =>
+describe('submitEpochRef: 選んだ親の差し替え（親を送るのは一時投稿のリレーだけ）', () => {
+  // 5巡目レビュー修正（同一モードのまま親が差し替わったら送らない）は、親を送る一時投稿の
+  // リレーで守る。オンチェーンのミントは親を送らないので、親が変わっても消えても取り消さない。
+  const token = (id: string) =>
     ({
       id,
       tokenId: id,
-      h3r8: '',
+      h3r8: '8a2f5a0cba7ffff',
       refCount: '0',
       numericColorIndex: 1,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     }) as any;
 
-  it('prepare 待機中に親が同一モードのまま差し替わったら送信・認証ゼロ', async () => {
-    mockIsAuthenticated = false; // 認証が呼ばれないことも観測する
+  // 一時投稿（POST /api/signals）を観測する。答えは返さない（送ったかどうかと本文だけを見る）。
+  const originalFetch = global.fetch;
+  let fetchMock: jest.Mock;
+  beforeEach(() => {
+    fetchMock = jest.fn(() => new Promise(() => {}));
+    global.fetch = fetchMock as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  async function submitWhileParentChanges(from: unknown, to: unknown, isParentInRange: boolean) {
     let resolvePrepare: (t: string) => void = () => {};
     mockPrepareSubmit.mockImplementation(
       () => new Promise<string>((res) => (resolvePrepare = res)),
     );
-
     const { rerender } = render(
-      <NewMintModal isOpen onClose={jest.fn()} selectedToken={nftParent('42')} isParentInRange />,
+      <NewMintModal
+        isOpen
+        onClose={jest.fn()}
+        selectedToken={from as ProcessedToken}
+        isParentInRange={isParentInRange}
+      />,
     );
     act(() => {
       fireEvent.click(screen.getByTestId('draft-on'));
     });
     clickSubmit();
-
-    // 親の参照先が 42 → 43 へ（isChainMode は false のまま = コンテンツ差替なし）
     rerender(
-      <NewMintModal isOpen onClose={jest.fn()} selectedToken={nftParent('43')} isParentInRange />,
+      <NewMintModal
+        isOpen
+        onClose={jest.fn()}
+        selectedToken={to as ProcessedToken}
+        isParentInRange={isParentInRange}
+      />,
     );
-
     await act(async () => {
       resolvePrepare('遅れて確定');
     });
     await act(async () => {});
+  }
 
+  it('一時投稿のリレーで、prepare 待機中に親が sig_1 → sig_2 に差し替わったら送らない', async () => {
+    await submitWhileParentChanges(token('sig_1'), token('sig_2'), true);
+
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(executeMintMock).not.toHaveBeenCalled();
-    expect(authenticateMock).not.toHaveBeenCalled();
   });
 
-  it('親オブジェクトが再生成されても id が同じなら送信は中止されない（identity 誤爆防止）', async () => {
-    let resolvePrepare: (t: string) => void = () => {};
-    mockPrepareSubmit.mockImplementation(
-      () => new Promise<string>((res) => (resolvePrepare = res)),
-    );
+  it('一時投稿のリレーは、親のオブジェクトが作り直されても id が同じなら、その親を付けて送る（identity 誤爆防止）', async () => {
+    await submitWhileParentChanges(token('sig_1'), token('sig_1'), true);
 
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/signals');
+    expect(JSON.parse(init.body as string)).toEqual(
+      expect.objectContaining({ parentId: 'sig_1', message: '遅れて確定' }),
+    );
+  });
+
+  it('オンチェーンのミントは親を送らないので、prepare 待機中に親が差し替わっても送る', async () => {
+    await submitWhileParentChanges(token('42'), token('43'), true);
+
+    await waitFor(() => expect(executeMintMock).toHaveBeenCalledTimes(1));
+    expect(executeMintMock.mock.calls[0][0]).toEqual({
+      text: '遅れて確定',
+      latitude: 35.6789,
+      longitude: 139.1234,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('送信中（署名やウォレットの待ち）に選んだ NFT が地図のキャッシュから消えても、オンチェーンのミントは取り消さない', async () => {
+    executeMintMock.mockImplementation(() => new Promise(() => {}));
     const { rerender } = render(
-      <NewMintModal isOpen onClose={jest.fn()} selectedToken={nftParent('42')} isParentInRange />,
+      <NewMintModal isOpen onClose={jest.fn()} selectedToken={token('42')} />,
     );
     act(() => {
       fireEvent.click(screen.getByTestId('draft-on'));
     });
     clickSubmit();
-
-    // Redux セレクタ等でオブジェクトだけ再生成されるケース（id 不変）
-    rerender(
-      <NewMintModal isOpen onClose={jest.fn()} selectedToken={nftParent('42')} isParentInRange />,
-    );
-
-    await act(async () => {
-      resolvePrepare('こんにちは');
-    });
     await waitFor(() => expect(executeMintMock).toHaveBeenCalledTimes(1));
-    expect(executeMintMock).toHaveBeenCalledWith(
-      expect.objectContaining({ text: 'こんにちは' }),
-      expect.anything(),
-      expect.any(Function), // isStillValid（送信コンテキスト検証コールバック）
+    const isStillValid = executeMintMock.mock.calls[0][2] as () => boolean;
+    expect(isStillValid()).toBe(true);
+
+    // 30 秒ごとの地図のキャッシュ掃除で、遠くの選択中 NFT が消える（selectedToken が null に）
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={null} />);
+
+    expect(isStillValid()).toBe(true);
+  });
+});
+
+describe('submitEpochRef: 範囲の判定（天気の聞き直しで動く）', () => {
+  const parent = (id: string) =>
+    ({
+      id,
+      tokenId: id,
+      h3r8: '8a2f5a0cba7ffff',
+      refCount: '0',
+      numericColorIndex: 1,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    }) as any;
+
+  async function submitAndCapture(selectedToken: ReturnType<typeof parent>) {
+    executeMintMock.mockImplementation(() => new Promise(() => {}));
+    const rendered = render(
+      <NewMintModal isOpen onClose={jest.fn()} selectedToken={selectedToken} />,
     );
+    act(() => {
+      fireEvent.click(screen.getByTestId('draft-on'));
+    });
+    clickSubmit();
+    await waitFor(() => expect(executeMintMock).toHaveBeenCalledTimes(1));
+    const isStillValid = executeMintMock.mock.calls[0][2] as () => boolean;
+    expect(isStillValid()).toBe(true);
+    return { ...rendered, isStillValid };
+  }
+
+  it('NFT を選んだ通常ミントは、送信中に範囲の判定が変わっても取り消さない（送る中身は同じ）', async () => {
+    const nft = parent('42');
+    const { rerender, isStillValid } = await submitAndCapture(nft);
+
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={nft} isParentInRange />);
+
+    expect(isStillValid()).toBe(true);
+  });
+
+  it('のろしを選んでいて範囲に入ると取り消す（ミントから一時投稿のリレーに変わる）', async () => {
+    const signal = parent('sig_1700000000_abc');
+    const { rerender, isStillValid } = await submitAndCapture(signal);
+
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={signal} isParentInRange />);
+
+    expect(isStillValid()).toBe(false);
   });
 });
 
@@ -610,6 +704,94 @@ describe('ウォレット署名成功後の失効（11巡目レビュー修正�
 
     mockTxConfirmed = true;
     rerender(<NewMintModal isOpen onClose={jest.fn()} />);
+    await act(async () => {});
+
+    expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'nft/insert' }));
+    expect(screen.getByTestId('success-dialog')).not.toBeNull();
+  });
+
+  // 地図のキャッシュ掃除（30 秒ごと）は、遠くの選択中 NFT を消す（selectedToken が null に）。
+  // 通常ミントには親が入らないので、送信後の結果の表示には関係しない。
+  const farNft = {
+    id: '42',
+    tokenId: '42',
+    h3r8: '',
+    refCount: '0',
+    numericColorIndex: 1,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any;
+
+  it('送信後に選んだ NFT が地図のキャッシュから消えても、確定時に成功ダイアログが出る', async () => {
+    let resolveMint: (v: unknown) => void = () => {};
+    executeMintMock.mockImplementation(() => new Promise((res) => (resolveMint = res)));
+
+    const { rerender } = render(<NewMintModal isOpen onClose={jest.fn()} selectedToken={farNft} />);
+    act(() => {
+      fireEvent.click(screen.getByTestId('draft-on'));
+    });
+    clickSubmit();
+    await waitFor(() => expect(executeMintMock).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      resolveMint(successResult);
+    });
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={null} />);
+
+    mockTxConfirmed = true;
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={null} />);
+    await act(async () => {});
+
+    expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'nft/insert' }));
+    expect(screen.getByTestId('success-dialog')).not.toBeNull();
+  });
+
+  it('送信後に選んだ NFT が消えてから revert しても、失敗ダイアログが出る', async () => {
+    let resolveMint: (v: unknown) => void = () => {};
+    executeMintMock.mockImplementation(() => new Promise((res) => (resolveMint = res)));
+
+    const { rerender } = render(<NewMintModal isOpen onClose={jest.fn()} selectedToken={farNft} />);
+    act(() => {
+      fireEvent.click(screen.getByTestId('draft-on'));
+    });
+    clickSubmit();
+    await waitFor(() => expect(executeMintMock).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      resolveMint(successResult);
+    });
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={null} />);
+
+    mockTransactionFailure = {
+      originalHash: '0xhash',
+      transactionHash: '0xhash',
+      kind: 'reverted',
+      message: 'The mint transaction reverted on-chain.',
+    };
+    rerender(<NewMintModal isOpen onClose={jest.fn()} selectedToken={null} />);
+
+    await waitFor(() => expect(screen.getByTestId('error-dialog')).toBeInTheDocument());
+  });
+
+  it('送信後に範囲の判定が変わっても（天気の聞き直しなど）、確定時に成功ダイアログが出る', async () => {
+    let resolveMint: (v: unknown) => void = () => {};
+    executeMintMock.mockImplementation(() => new Promise((res) => (resolveMint = res)));
+
+    const { rerender } = render(<NewMintModal isOpen onClose={jest.fn()} />);
+    act(() => {
+      fireEvent.click(screen.getByTestId('draft-on'));
+    });
+    clickSubmit();
+    await waitFor(() => expect(executeMintMock).toHaveBeenCalledTimes(1));
+
+    // tx は送信済み（ハッシュが返った）
+    await act(async () => {
+      resolveMint(successResult);
+    });
+    // 確認待ちのあいだに、天気の答えでリレー範囲の判定が変わる
+    rerender(<NewMintModal isOpen onClose={jest.fn()} isParentInRange />);
+
+    mockTxConfirmed = true;
+    rerender(<NewMintModal isOpen onClose={jest.fn()} isParentInRange />);
     await act(async () => {});
 
     expect(mockDispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'nft/insert' }));

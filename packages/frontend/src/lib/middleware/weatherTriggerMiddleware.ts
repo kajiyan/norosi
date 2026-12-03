@@ -1,7 +1,7 @@
 import { Middleware, isAction } from '@reduxjs/toolkit';
 import { getAccount } from '@wagmi/core';
 import { createLogger } from '@/utils/logger';
-import { clearWeather, fetchWeather } from '../slices/weatherSlice';
+import { clearWeather, fetchWeather, isWeatherRefreshDue } from '../slices/weatherSlice';
 import type { GpsPosition } from '../slices/sensorSlice';
 import type { RootState } from '../store';
 import { config } from '../wagmi';
@@ -18,7 +18,11 @@ const isBrowser = typeof window !== 'undefined';
  * 1. fetchCurrentLocation.fulfilled - when location is manually fetched
  * 2. sensor/updateGpsPosition - when location is updated from auto-tracking
  *
- * Weather fetch is only triggered once per session (controlled by weatherSlice.hasFetched).
+ * Weather fetch is only triggered once per session (controlled by weatherSlice.hasFetched),
+ * except after a "could not be fetched" answer: trigger 1 then asks again with its fresh
+ * position once that answer is a minute old (FetchWeatherParams.refresh). Every mint / relay form
+ * opening fetches the location, as do the map's GPS button and Retry. Trigger 2 (AR
+ * auto-tracking) never asks again.
  */
 export const weatherTriggerMiddleware: Middleware = (store) => {
   // Only run in browser environment
@@ -53,11 +57,13 @@ export const weatherTriggerMiddleware: Middleware = (store) => {
     if (!isLocationUpdate) return result;
 
     const state = store.getState() as RootState;
+    const refresh =
+      action.type === 'sensor/fetchCurrentLocation/fulfilled' && isWeatherRefreshDue(state.weather);
 
     // Skip when weather has been fetched OR is currently being fetched.
     // The loading guard prevents the redundant thunk dispatch attempts that
     // the slice condition would otherwise have to reject one-by-one.
-    if (state.weather?.hasFetched || state.weather?.loading) {
+    if ((state.weather?.hasFetched && !refresh) || state.weather?.loading) {
       return result;
     }
 
@@ -86,7 +92,7 @@ export const weatherTriggerMiddleware: Middleware = (store) => {
       log.info('Location acquired, triggering weather fetch');
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      store.dispatch(fetchWeather({ lat, lon }) as any);
+      store.dispatch(fetchWeather(refresh ? { lat, lon, refresh } : { lat, lon }) as any);
     }
 
     return result;

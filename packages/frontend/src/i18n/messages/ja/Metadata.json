@@ -1,0 +1,28 @@
+{
+  "site": {
+    "title": "NOROSI",
+    "description": "地図に、みんなで、のろしを上げよう。いまいる場所にことばを残し、のろしが見えたらリレーして、NOROSIでいっしょに作品を育てよう。",
+    "twitterDescription": "地図に、みんなで、のろしを上げて、作品を育てよう。"
+  },
+  "collection": {
+    "title": "コレクション",
+    "description": "NOROSIのNFTコレクションを一覧で見られます。ミントした場所と、そのつながりも確認できます。"
+  },
+  "collectionAddress": {
+    "title": "{address}のコレクション",
+    "description": "{address}が持っているNOROSIのNFTを一覧で見られます。",
+    "ogTitle": "{address}のNOROSIコレクション"
+  },
+  "item": {
+    "title": "トークン #{tokenId}",
+    "description": "NOROSI NFT #{tokenId}の座標・標高・世代・つながりを、ブロックチェーン上の記録から確かめられます。"
+  },
+  "history": {
+    "title": "ツリー #{treeId}",
+    "description": "NOROSIのツリー #{treeId}のつながりを、ネットワーク図でたどれます。"
+  },
+  "privacy": {
+    "title": "プライバシーポリシー",
+    "description": "NOROSIのプライバシーポリシーです。本サービスが位置情報、ウォレット、ブロックチェーン、アクセス解析などに関するデータをどのように取り扱うかを説明します。"
+  }
+}

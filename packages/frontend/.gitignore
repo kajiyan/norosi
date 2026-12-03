@@ -15,9 +15,6 @@
 /playwright-report/
 /test-results/
 *.html
-# ...but the intentional self-hosted 8th Wall Sky Effects PoC page IS tracked
-# (the blanket *.html above is for generated test/coverage reports).
-!public/ar8-poc/index.html
 
 # next.js
 /.next/

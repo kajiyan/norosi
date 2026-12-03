@@ -236,8 +236,10 @@ export function TextMarquee({
       setMaterialReady(true);
     }
 
+    // Japanese fonts for Apple, Windows and Android/Linux. sans-serif stays unquoted: quoted,
+    // it names a font called "sans-serif" instead of the generic family.
     const FONT_FAMILY =
-      "'Hiragino Kaku Gothic ProN', 'ヒラギノ角ゴ ProN W3', 'Meiryo', 'メイリオ', 'sans-serif'";
+      "'Hiragino Kaku Gothic ProN', 'ヒラギノ角ゴ ProN W3', 'Meiryo', 'メイリオ', 'Noto Sans CJK JP', sans-serif";
 
     // ── Base 計測 (worldWidthForFont から導出した本来の fontPixelSize) ──
     const baseFontPixelSize = fontPixelSize;

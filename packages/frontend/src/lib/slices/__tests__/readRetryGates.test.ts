@@ -2,7 +2,6 @@ import { getAccount } from '@wagmi/core';
 import { createTestStore } from '@/test-utils/createTestStore';
 import { clearWeather, fetchWeather, type FetchWeatherParams } from '@/lib/slices/weatherSlice';
 import {
-  clearSignals,
   fetchSignalsForViewport,
   recordSignalViewportRequest,
   type FetchSignalsParams,
@@ -248,6 +247,54 @@ describe('read-service manual retry gates', () => {
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('weather: a refresh replaces "could not be fetched" once it is a minute old, and nothing else', async () => {
+    const store = weatherStore();
+    const args: FetchWeatherParams = { lat: 35, lon: 139 };
+    jest
+      .mocked(global.fetch)
+      .mockResolvedValueOnce(
+        response(200, { colorIndex: 13, colorIndexSource: 'seasonal_default' }),
+      )
+      .mockResolvedValueOnce(response(200, { colorIndex: 0, colorIndexSource: 'api' }));
+    await store.dispatch(fetchWeather(args));
+
+    jest.advanceTimersByTime(59_999);
+    await store.dispatch(fetchWeather({ ...args, refresh: true }));
+    jest.advanceTimersByTime(1);
+    // Without the flag (auto-tracking), the answer still holds for the session.
+    await store.dispatch(fetchWeather(args));
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+
+    await store.dispatch(fetchWeather({ ...args, refresh: true }));
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(store.getState().weather.colorIndex).toBe(0);
+
+    jest.advanceTimersByTime(60_000);
+    await store.dispatch(fetchWeather({ ...args, refresh: true }));
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('weather: a refresh never crosses a 429 gate', async () => {
+    const store = weatherStore();
+    const args: FetchWeatherParams = { lat: 35, lon: 139 };
+    jest
+      .mocked(global.fetch)
+      .mockResolvedValueOnce(
+        response(200, { colorIndex: 13, colorIndexSource: 'seasonal_default' }),
+      )
+      .mockResolvedValueOnce(
+        response(429, { error: 'RATE_LIMIT_EXCEEDED' }, { 'Retry-After': '10' }),
+      );
+    await store.dispatch(fetchWeather(args));
+    jest.advanceTimersByTime(60_000);
+    await store.dispatch(fetchWeather({ ...args, refresh: true }));
+    expect(store.getState().weather.failure?.requiresManualRetry).toBe(true);
+
+    jest.advanceTimersByTime(60_000);
+    await store.dispatch(fetchWeather({ ...args, refresh: true }));
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('signals: remembers the latest viewport while gated and retries only that intent manually', async () => {
     const store = signalStore();
     const first: FetchSignalsParams = { h3Cells: ['old'], resolution: 'r6' };
@@ -314,8 +361,6 @@ describe('read-service manual retry gates', () => {
     store.dispatch(fetchSignalsForViewport.fulfilled([], 'old', args));
 
     expect(store.getState().signal.failure?.requiresManualRetry).toBe(true);
-    store.dispatch(clearSignals());
-    expect(store.getState().signal.failure?.requiresManualRetry).toBe(true);
   });
 
   it('signals: a stale 429 survives the newer request completing', () => {
@@ -342,16 +387,17 @@ describe('read-service manual retry gates', () => {
     store.dispatch(fetchSignalsForViewport.fulfilled([], 'new', args));
 
     expect(store.getState().signal.failure?.requiresManualRetry).toBe(true);
-    expect(store.getState().signal.loading).toBe(false);
+    expect(store.getState().signal.activeRequestId).toBeNull();
   });
 
-  it('signals: a stale 503 after clear still closes automatic reads', async () => {
+  it('signals: a stale 503 still closes automatic reads', async () => {
     const store = signalStore();
     const args: FetchSignalsParams = { h3Cells: ['cell'], resolution: 'r6' };
     const retryAt = Date.now() + 60_000;
 
     store.dispatch(fetchSignalsForViewport.pending('old', args));
-    store.dispatch(clearSignals());
+    store.dispatch(fetchSignalsForViewport.pending('new', args));
+    store.dispatch(fetchSignalsForViewport.fulfilled([], 'new', args));
     store.dispatch(
       fetchSignalsForViewport.rejected(null, 'old', args, {
         status: 503,
@@ -401,7 +447,6 @@ describe('read-service manual retry gates', () => {
       expect(failure.incident.id).toBe(LATER_SERVER_ID);
     }
     expect(store.getState().signal.activeRequestId).toBe('current');
-    expect(store.getState().signal.loading).toBe(true);
   });
 
   it('signals: an active generic failure cannot erase a stale server gate', () => {
@@ -416,7 +461,6 @@ describe('read-service manual retry gates', () => {
     store.dispatch(fetchSignalsForViewport.rejected(null, 'current', args, networkFailure()));
 
     expect(store.getState().signal.failure?.requiresManualRetry).toBe(true);
-    expect(store.getState().signal.loading).toBe(false);
     expect(store.getState().signal.activeRequestId).toBeNull();
   });
 
@@ -481,24 +525,13 @@ describe('read-service manual retry gates', () => {
     expect(store.getState().weather.failure?.incident.id).toBe(SERVER_ID);
   });
 
-  it('clear ignores stale generic failures while still ignoring stale success', () => {
+  it('weather: clear ignores a stale generic failure', () => {
     const weather = weatherStore();
     const weatherArgs: FetchWeatherParams = { lat: 35, lon: 139 };
     weather.dispatch(fetchWeather.pending('weather-old', weatherArgs));
     weather.dispatch(clearWeather());
     weather.dispatch(fetchWeather.rejected(null, 'weather-old', weatherArgs, networkFailure()));
     expect(weather.getState().weather.failure).toBeNull();
-
-    const signals = signalStore();
-    const signalArgs: FetchSignalsParams = { h3Cells: ['cell'], resolution: 'r6' };
-    signals.dispatch(fetchSignalsForViewport.pending('signal-old', signalArgs));
-    signals.dispatch(clearSignals());
-    signals.dispatch(
-      fetchSignalsForViewport.rejected(null, 'signal-old', signalArgs, networkFailure()),
-    );
-    signals.dispatch(fetchSignalsForViewport.fulfilled([], 'signal-old', signalArgs));
-    expect(signals.getState().signal.failure).toBeNull();
-    expect(signals.getState().signal.lastFetchTime).toBe(0);
   });
 
   it('signals: an explicit retry supersedes a hung automatic request after another request raises a gate', async () => {
@@ -511,7 +544,7 @@ describe('read-service manual retry gates', () => {
     store.dispatch(
       fetchSignalsForViewport.rejected(null, 'limited', args, retryFailure(429, retryAt)),
     );
-    expect(store.getState().signal.loading).toBe(true);
+    expect(store.getState().signal.activeRequestId).toBe('hung-auto');
     expect(store.getState().signal.activeManualRequestId).toBeNull();
 
     jest.advanceTimersByTime(10_000);
@@ -536,7 +569,7 @@ describe('read-service manual retry gates', () => {
     await Promise.all([first, second]);
 
     expect(store.getState().signal.failure).toBeNull();
-    expect(store.getState().signal.loading).toBe(false);
+    expect(store.getState().signal.activeRequestId).toBeNull();
     expect(store.getState().signal.activeManualRequestId).toBeNull();
   });
 

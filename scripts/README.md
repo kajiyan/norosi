@@ -1,112 +1,14 @@
 # Scripts Directory
 
-This directory contains utility scripts for the GeoRelationalNFT project.
+Repo-level guard scripts. CI (`.github/workflows/ci.yml`) and the deploy workflows run them; each file
+starts with a comment that explains what it checks.
 
-## Available Scripts
+| Script                              | When it runs                        | What it checks                                                                                                                                                                                   |
+| ----------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `check-next-start.mjs`              | CI, after `pnpm frontend:build`     | Boots the production build and renders a few pages, so request-time failures (proxy, next-intl config, missing messages) are caught before merge; also fails if a `[locale]` page became static. |
+| `check-proxy-artifact.mjs`          | CI, after the OpenNext build        | The Next proxy (`src/proxy.ts`) is in the build and in the OpenNext server function SST deploys.                                                                                                 |
+| `og-fonts/check-embedded-fonts.mjs` | CI, before the build                | The committed OG font payload (`packages/frontend/src/lib/og/fonts.embedded.json`) is well-formed and matches the pinned hashes.                                                                 |
+| `og-fonts/check-build-artifact.mjs` | CI and deploy, after the build      | The lazily imported font payload landed in the built server bundle (`.next/server` and `.open-next`).                                                                                            |
+| `og-fonts/build-embedded-fonts.mjs` | Manually, when the font set changes | Regenerates the OG font payload (Issue #184). Not part of CI or the build.                                                                                                                       |
 
-### test-frontend-commands.sh
-
-Comprehensive test script to verify all frontend npm commands work correctly.
-
-**Features:**
-
-- ✅ Tests all frontend package.json scripts
-- ✅ HTTPS verification for SSL development server
-- ✅ Port availability checking
-- ✅ Timeout handling for long-running processes
-- ✅ Colored output for easy reading
-- ✅ Detailed test summary
-
-**Usage:**
-
-```bash
-# Run all tests (including interactive dev servers)
-./scripts/test-frontend-commands.sh
-
-# Skip interactive tests (dev/start servers)
-./scripts/test-frontend-commands.sh --skip-interactive
-```
-
-**Tests Performed:**
-
-1. **Type Checking** (`pnpm typecheck`) - Validates TypeScript types
-2. **Linting** (`pnpm lint`) - Runs ESLint checks
-3. **Jest Tests** (`pnpm test`) - Executes test suite
-4. **Build** (`pnpm build`) - Creates production build
-5. **Preview Server** (`pnpm start`) - Tests production server (port 3000)
-6. **Development Server** (`pnpm dev`) - Tests Turbopack dev server (port 3000)
-7. **HTTPS Development** (`pnpm dev:ssl`) - Tests HTTPS proxy setup (ports 3000 & 3443)
-8. **Clean** (`pnpm clean`) - Verifies cleanup command
-
-**HTTPS Testing:**
-
-The script includes comprehensive HTTPS verification:
-
-- Checks if SSL certificates exist (`localhost.pem`, `localhost-key.pem`)
-- Verifies both HTTP (3000) and HTTPS (3443) ports are accessible
-- Allows self-signed certificates (expected for local development)
-- Displays certificate information for debugging
-
-**Requirements:**
-
-For HTTPS tests:
-
-```bash
-# Install mkcert (macOS)
-brew install mkcert
-
-# Generate local certificates
-cd packages/frontend
-mkcert localhost
-```
-
-**CI/CD Integration:**
-
-Use `--skip-interactive` flag in CI environments to avoid hanging on server tests:
-
-```yaml
-# Example GitHub Actions
-- name: Test Frontend Commands
-  run: ./scripts/test-frontend-commands.sh --skip-interactive
-```
-
-**Exit Codes:**
-
-- `0` - All tests passed
-- `1` - One or more tests failed
-
-**Troubleshooting:**
-
-If a test fails:
-
-1. Check the colored output for specific error messages
-2. Review log files in `/tmp/frontend-*.log`
-3. Ensure no processes are already using ports 3000 or 3443
-4. For HTTPS tests, verify SSL certificates are present
-
-**Example Output:**
-
-```
-========================================
-Test Summary
-========================================
-
-Individual Test Results:
-------------------------
-✓ typecheck: PASSED
-✓ lint: PASSED
-✓ test: PASSED
-✓ build: PASSED
-✓ start: PASSED
-✓ dev: PASSED
-✓ dev:ssl: PASSED
-✓ clean: PASSED
-
-Overall Results:
-----------------
-Total Tests: 8
-Passed: 8
-Failed: 0
-
-[PASS] All tests passed! 🎉
-```
+Run any of them from the repository root, e.g. `node scripts/check-next-start.mjs`.

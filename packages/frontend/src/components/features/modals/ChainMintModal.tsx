@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useSelector } from 'react-redux';
+import { useTranslations } from 'next-intl';
 import { useAccount } from 'wagmi';
 import { useApolloClient } from '@apollo/client/react';
 import { useAppDispatch } from '@/lib/hooks';
@@ -25,7 +26,6 @@ import {
   insertMintedTokenForSession,
 } from '@/lib/slices/nftMapSlice';
 import { isCutoffEnabled } from '@/lib/session/cutoffConfig';
-import { setMintAnimationActive } from '@/lib/slices/appSlice';
 import { RelayMintDialogContent } from '@/components/features/RelayMintDialogContent';
 import type { GenkouyoushiHandle } from '@/components/features/Genkouyoushi';
 import { RasterMapCapture } from '@/components/features/mint-animation/RasterMapCapture';
@@ -35,7 +35,7 @@ import { calculateTokenId } from '@/hooks/useNorosi';
 import { calculateH3Indices, tokenIdToGraphBytesHex } from '@/utils';
 import type { Token, TokenReference } from '@/types';
 import { tracker } from '@/lib/analytics';
-import type { RetryableHttpClientFailure } from '@/lib/api/retryIssue';
+import type { ClientFailureIncident, RetryableHttpClientFailure } from '@/lib/api/retryIssue';
 
 interface ChainMintModalProps {
   isOpen: boolean;
@@ -67,6 +67,11 @@ interface PendingMint {
 }
 
 export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps) {
+  // Error copy is translated where it is set: it only lives in this component's state
+  // (never Redux, analytics or logs) and is rendered by MintErrorDialog.
+  const t = useTranslations('Mint.error');
+  const tErrors = useTranslations('Errors');
+
   // Dialog visibility states - only one should be true at a time
   const [showMintDialog, setShowMintDialog] = useState(false);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
@@ -81,6 +86,10 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Exact status/signature 429/503 metadata for one manual mint recovery.
   const [mintRetryIssue, setMintRetryIssue] = useState<RetryableHttpClientFailure | null>(null);
+  // PR1B-2b: incident/support ID for the CURRENT error dialog. Every dialog-open
+  // site sets it (null when no HTTP incident applies), so a stale ID can never
+  // outlive the failure it belongs to; close sites need no clearing.
+  const [mintIncident, setMintIncident] = useState<ClientFailureIncident | null>(null);
 
   // iOS composition-safe mode (Genkouyoushi) — NewMintModal と同じ契約
   const genkouyoushiRef = useRef<GenkouyoushiHandle | null>(null);
@@ -122,7 +131,13 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
   const parentColorIndex = selectedToken?.numericColorIndex ?? null;
   // Token.refCount is a string (GraphQL BigInt), parse to number
   const parentRefCount = selectedToken ? parseInt(selectedToken.refCount, 10) || 0 : 0;
-  const { isAuthenticated, authenticate, retryIssue: authRetryIssue } = useSiweAuth();
+  const {
+    isAuthenticated,
+    isAuthenticating,
+    authenticate,
+    cancelAuthentication,
+    retryIssue: authRetryIssue,
+  } = useSiweAuth();
 
   // Apollo client for subgraph queries
   const apolloClient = useApolloClient();
@@ -143,6 +158,8 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
 
   // Animation data for success dialog (preserved after pendingMint is cleared)
   const [animationData, setAnimationData] = useState<MintAnimationData | null>(null);
+  // The relayed NFT, shown on the success dialog's result card.
+  const [mintedToken, setMintedToken] = useState<Token | null>(null);
 
   // Pre-capture map texture while user types (ready before success dialog opens)
   const {
@@ -295,6 +312,7 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
         return;
       }
       setAnimationData(mintAnimation);
+      setMintedToken({ ...token, transactionHash: finalTransactionHash });
       setShowMintDialog(false);
       setShowSuccessDialog(true);
     }
@@ -319,6 +337,7 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
     setMintError(transactionFailure.message);
     setAuthErrorActive(false);
     setMintRetryIssue(null);
+    setMintIncident(null);
     setShowErrorDialog(true);
   }, [transactionFailure, pendingMint]);
 
@@ -482,11 +501,12 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
 
       if (!authSuccess) {
         setIsSubmitting(false);
-        setMintError('Authentication failed. Please try again.');
+        setMintError(t('body.authFailed'));
         // Keep the recovery action stable even if AuthProvider consumes its
         // transient 429/503 metadata when an explicit retry begins.
         setAuthErrorActive(true);
         setShowMintDialog(false);
+        setMintIncident(null);
         setShowErrorDialog(true);
         return;
       }
@@ -532,12 +552,16 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
         // Analytics: submit_latency = time from commit (button click → mintStartRef)
         // to the transaction being broadcast. Distinct from mint_confirmed's
         // mint_latency_sec, which measures all the way to on-chain confirmation.
-        tracker.track('submit_latency', {
-          duration_sec: mintStartRef.current
-            ? Math.round((performance.now() - mintStartRef.current) / 100) / 10
-            : 0,
-          mint_type: 'relay',
-        });
+        // #349: a recovered success surfaces the hash long after broadcast, so
+        // recording it here would poison the click-to-broadcast metric.
+        if (!result.recovered) {
+          tracker.track('submit_latency', {
+            duration_sec: mintStartRef.current
+              ? Math.round((performance.now() - mintStartRef.current) / 100) / 10
+              : 0,
+            mint_type: 'relay',
+          });
+        }
 
         const token = createTokenFromMintData({
           latitude: gpsPosition.latitude,
@@ -562,6 +586,7 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
             longitude: gpsPosition.longitude,
             colorIndex: result.computedColorIndex?.id ?? 0,
             message: committed,
+            tokenId: token.tokenId,
             // 事前キャプチャは「取得時座標が送信座標の近傍」の場合だけ使う。
             // 入力中に移動していたら渡さない — MintAnimationScene が送信座標で
             // 再取得する（地図中心 A / 煙・空 B の不整合を防ぐ）
@@ -584,6 +609,7 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
           setMintError(result.error || result.retryIssue.message);
           setAuthErrorActive(false);
           setMintRetryIssue(result.retryIssue);
+          setMintIncident(null);
           setShowErrorDialog(true);
           setIsSubmitting(false);
           return;
@@ -595,7 +621,8 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
           return;
         }
         setShowMintDialog(false);
-        setMintError(result?.error || 'An unknown error occurred');
+        setMintError(result?.error || t('body.unknown'));
+        setMintIncident(result?.incident ?? null);
         setAuthErrorActive(result?.errorCode === 'AUTH_REQUIRED');
         setMintRetryIssue(null);
         setShowErrorDialog(true);
@@ -610,9 +637,16 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
       }
 
       setShowMintDialog(false);
-      setMintError(error instanceof Error ? error.message : 'Relay failed');
+      // en shows the raw message as before; other locales show the translated fallback.
+      setMintError(
+        t('body.relayFailed', {
+          hasDetail: error instanceof Error ? 'yes' : 'no',
+          detail: error instanceof Error ? error.message : '',
+        }),
+      );
       setAuthErrorActive(false);
       setMintRetryIssue(null);
+      setMintIncident(null);
       setShowErrorDialog(true);
       setIsSubmitting(false);
     }
@@ -660,13 +694,23 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
   };
 
   const handleMintDialogClose = () => {
-    // prepare 待機中もユーザー close は遮断（prepare 完了後に送信が 1 回だけ継続する）
-    if (!isSubmitting && !isPreparingSubmit) {
+    // prepare 待機中もユーザー close は遮断（prepare 完了後に送信が 1 回だけ継続する）。
+    // 例外は SIWE 署名待ち（isAuthenticating）: モバイルで MetaMask へのディープリンクが
+    // 落ちると署名要求は永久に pending になり得るので、「やめる」で離脱できる
+    //（isPreparingSubmit も handleSubmit の finally まで true のまま = 署名待ち中も true）。
+    if (isAuthenticating || (!isSubmitting && !isPreparingSubmit)) {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
 
       submitAttemptRef.current += 1; // close 遷移で attempt を同期的に失効
       showMintDialogRef.current = false;
+      // 署名待ちの待ち手を今すぐ解放する（要求自体は Provider に残り、次の authenticate() が
+      // 同じ要求を待つ）。handleMint は authenticate() の戻りで isStale() を先に見るので、
+      // この close は無音で終わる。lock / 送信状態もここで戻す（NewMintModal と同じ）。
+      cancelAuthentication();
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+      setIsPreparingSubmit(false);
       setShowMintDialog(false);
       setText('');
       setHasDraftText(false);
@@ -677,10 +721,10 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
   };
 
   const handleSuccessDialogClose = () => {
-    dispatch(setMintAnimationActive(false));
     setShowSuccessDialog(false);
     setText('');
     setAnimationData(null);
+    setMintedToken(null);
     onClose();
   };
 
@@ -742,6 +786,9 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
     // the passive [isOpen] effect fires too late to be the sole guard, so a
     // late-resolving authenticate() could otherwise reopen a just-dismissed form.
     submitAttemptRef.current += 1;
+    // Release the re-auth waiter (dropped mobile deep link); the request itself stays
+    // parked in the Provider for the next authenticate().
+    cancelAuthentication();
     setShowErrorDialog(false);
     setMintError('');
     setAuthErrorActive(false);
@@ -780,7 +827,9 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
         onSubmit={handleSubmit}
         canSubmit={canSubmit}
         isSubmitting={actualIsSubmitting}
+        canCancel={isAuthenticating}
         refTokenId={selectedToken?.tokenId ?? ''}
+        parentToken={selectedToken ?? null}
         parentColorIndex={parentColorIndex}
         newColorIndex={effectiveWeatherColorIndex}
         parentRefCount={parentRefCount}
@@ -790,7 +839,11 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
         showSwitchNetwork={showSwitchNetwork}
         onSwitchNetwork={onSwitchNetwork}
         isSwitching={isSwitching}
-        transactionStatusMessage={transactionStatusUnknown?.message}
+        transactionStatusMessage={
+          loadingStage === 'verifying'
+            ? tErrors('transaction.verifying')
+            : transactionStatusUnknown?.message
+        }
         onRecheckTransaction={
           transactionStatusUnknown ? () => void recheckTransactionStatus() : undefined
         }
@@ -802,6 +855,8 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
           isOpen={showSuccessDialog}
           onClose={handleSuccessDialogClose}
           mintData={animationData}
+          isOnChain
+          mintedToken={mintedToken}
         />
       )}
 
@@ -809,24 +864,36 @@ export default function ChainMintModal({ isOpen, onClose }: ChainMintModalProps)
       <MintErrorDialog
         isOpen={showErrorDialog}
         onClose={handleErrorDialogClose}
-        errorMessage={visibleRetryIssue?.message ?? mintError}
+        errorMessage={
+          // PR1B-2b (review round 4): the CURRENT failure's message wins only
+          // when it carries its own incident (a real HTTP failure from THIS
+          // cycle) — that is the stale-gate case. Otherwise the live retry
+          // gate's precise message (countdown semantics) stays primary, so an
+          // auth 429/503 is not hidden behind a generic "try again".
+          // A mint gate's copy is mintError (translated by the hook); its retryIssue.message
+          // stays the English it was parsed with.
+          mintIncident && mintError
+            ? mintError
+            : ((mintRecoveryActive ? mintError : visibleRetryIssue?.message) ?? mintError)
+        }
         onReauth={authErrorActive ? handleReauth : undefined}
         isReauthenticating={isReauthenticating}
         onRetry={mintRecoveryActive ? handleMintRecovery : undefined}
         isRetrying={isSubmitting}
         retryIssue={visibleRetryIssue ?? undefined}
+        incident={mintIncident}
         title={
           authRateRecoveryActive
-            ? 'Authentication temporarily unavailable'
+            ? t('title.authUnavailable')
             : mintRecoveryActive
-              ? 'Mint temporarily unavailable'
+              ? t('title.mintUnavailable')
               : undefined
         }
         actionLabel={
           authRateRecoveryActive
-            ? 'Retry authentication'
+            ? t('action.retryAuth')
             : mintRecoveryActive
-              ? 'Back to mint'
+              ? t('action.backToMint')
               : undefined
         }
       />

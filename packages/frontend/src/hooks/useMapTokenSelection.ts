@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import type { AppDispatch } from '@/lib/store';
+import type { AppDispatch, RootState } from '@/lib/store';
 import type { ProcessedToken } from '@/types/mapTypes';
 import {
   selectSelectedTokenId,
@@ -10,63 +10,46 @@ import {
   clearTreeSelection,
   fetchTreeTokensForSelection,
 } from '@/lib/slices/nftMapSlice';
-import type { URLCoordinates } from '@/hooks/useURLCoordinates';
 import { tracker } from '@/lib/analytics';
+import { isInTree, treeSelectionTarget } from '@/utils/treeSelection';
 
 interface UseMapTokenSelectionParams {
   processedTokens: ProcessedToken[];
-  urlCoordinates?: URLCoordinates | null;
-  /**
-   * Experiment #169: tree fetch + dimming is reference visualization (C-only).
-   * When false (conditions A/B, or before the condition resolves) the tree tokens are
-   * NOT fetched on click or URL auto-select, so no tree highlight/dimming occurs.
-   * Defaults to true (normal app).
-   */
-  referencesFetchEnabled?: boolean;
+  /** The NFT the URL selects (useLinkedToken), or null */
+  linkedTokenId?: string | null;
 }
 
 /**
- * Handles token/tree selection state, auto-selection from URL coordinates,
- * and cleanup on unmount.
+ * Handles token/tree selection state, selection of the token the URL names,
+ * the selected NFT's tokenId for the URL, and cleanup on unmount.
  */
 export function useMapTokenSelection({
   processedTokens,
-  urlCoordinates,
-  referencesFetchEnabled = true,
+  linkedTokenId = null,
 }: UseMapTokenSelectionParams) {
   const dispatch = useDispatch<AppDispatch>();
-  const [hasAutoSelectedFromUrl, setHasAutoSelectedFromUrl] = useState(false);
+  // A link's `?select=` is pending until its token loads and gets selected, or until the
+  // user selects or dismisses anything (their choice stands; a token indexed minutes
+  // later must not pop open). The URL keeps the parameter meanwhile (useMapNavigation).
+  const [linkPending, setLinkPending] = useState(linkedTokenId !== null);
 
   const selectedTokenId = useSelector(selectSelectedTokenId);
   const selectedTreeId = useSelector(selectSelectedTreeId);
   const selectedTreeTokenIds = useSelector(selectSelectedTreeTokenIds);
 
-  // Auto-select nearest token when navigating via URL coordinates
+  // Select the NFT the URL names, as a tap would (detail panel + its tree), once that
+  // exact token is loaded. Not loaded (not indexed yet, filtered out): nothing is selected
+  // — never a token nearby — and this keeps waiting for it while the link is pending.
   useEffect(() => {
-    // Experiment #169: do not fetch tree tokens (reference viz) in A/B or pre-resolution.
-    if (!referencesFetchEnabled) return;
-    if (!urlCoordinates || hasAutoSelectedFromUrl || processedTokens.length === 0) return;
-
-    let nearest: ProcessedToken | null = null;
-    let minDist = Infinity;
-
-    for (const token of processedTokens) {
-      const dLat = token.numericLatitude - urlCoordinates.latitude;
-      const dLng = token.numericLongitude - urlCoordinates.longitude;
-      const dist = dLat * dLat + dLng * dLng;
-      if (dist < minDist) {
-        minDist = dist;
-        nearest = token;
-      }
-    }
-
-    // Threshold: ~111m in degrees squared (0.001° ≈ 111m)
-    const THRESHOLD_SQ = 0.001 * 0.001;
-    if (nearest && minDist < THRESHOLD_SQ) {
-      setHasAutoSelectedFromUrl(true);
-      dispatch(fetchTreeTokensForSelection({ treeId: nearest.treeId }));
-    }
-  }, [urlCoordinates, hasAutoSelectedFromUrl, processedTokens, dispatch, referencesFetchEnabled]);
+    if (!linkPending) return;
+    const token = processedTokens.find((t) => t.tokenId === linkedTokenId);
+    if (!token) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the link is resolved here
+    setLinkPending(false);
+    dispatch(setSelectedToken(token.id));
+    const target = treeSelectionTarget(token, processedTokens);
+    dispatch(target ? fetchTreeTokensForSelection(target) : clearTreeSelection());
+  }, [linkPending, linkedTokenId, processedTokens, dispatch]);
 
   // Get selected token as ProcessedToken for detail panel
   const selectedToken = useMemo(() => {
@@ -74,39 +57,61 @@ export function useMapTokenSelection({
     return processedTokens.find((t) => t.id === selectedTokenId) ?? null;
   }, [selectedTokenId, processedTokens]);
 
-  // Compute dimmed token IDs for tree highlight
+  // The selected NFT's tokenId for the URL (`?select=`, useMapNavigation): looked up in
+  // the store's loaded NFTs, not processedTokens (those follow the viewport, and the
+  // selected one can drop out of them while panning). A selected temporary signal is not
+  // in that store, so this is null and the URL shows the position. Subscribed to the one
+  // string, not the whole token record.
+  const selectedNftTokenId = useSelector((state: RootState) =>
+    selectedTokenId ? (state.nftMap.tokens[selectedTokenId]?.tokenId ?? null) : null,
+  );
+
+  // Compute dimmed token IDs for tree highlight (the tree's NFTs and the temporary signals
+  // hanging off them stay bright)
   const dimmedTokenIds = useMemo(() => {
     if (!selectedTreeTokenIds || selectedTreeTokenIds.length === 0) return null;
     const treeSet = new Set(selectedTreeTokenIds);
     const dimmed = new Set<string>();
     for (const t of processedTokens) {
-      if (!treeSet.has(t.id)) dimmed.add(t.id);
+      if (!isInTree(t, treeSet)) dimmed.add(t.id);
     }
     return dimmed;
   }, [selectedTreeTokenIds, processedTokens]);
 
-  // Handle token marker click - opens detail panel and highlights tree
+  // Read at tap time, so handleTokenClick keeps one identity across data refreshes: every
+  // map marker is memoized on it and would otherwise re-render on each fetch / signal poll.
+  const processedTokensRef = useRef(processedTokens);
+  useLayoutEffect(() => {
+    processedTokensRef.current = processedTokens;
+  }, [processedTokens]);
+
+  // Handle token marker click - opens detail panel and highlights the relay's tree. A
+  // temporary signal highlights the tree of the NFT its chain is rooted at (none when the
+  // chain has no NFT root); it has no treeId of its own.
   const handleTokenClick = useCallback(
     (tokenId: string, treeId: string) => {
       tracker.track('nft_selected_on_map', { token_id: tokenId, tree_id: treeId });
+      setLinkPending(false); // a pending URL selection must not override this
+      // First: the selected signal's relay check (useSelectedNFTInRange) reads it
       dispatch(setSelectedToken(tokenId));
-      // Experiment #169: skip the tree fetch (→ no dimming/highlight) in A/B.
-      // Detail-panel viewing still works via setSelectedToken above.
-      if (referencesFetchEnabled) {
-        dispatch(fetchTreeTokensForSelection({ treeId }));
-      }
+      const tokens = processedTokensRef.current;
+      const token = tokens.find((t) => t.id === tokenId);
+      const target = token ? treeSelectionTarget(token, tokens) : null;
+      dispatch(target ? fetchTreeTokensForSelection(target) : clearTreeSelection());
     },
-    [dispatch, referencesFetchEnabled],
+    [dispatch],
   );
 
   // Handle detail panel close
   const handleDetailPanelClose = useCallback(() => {
+    setLinkPending(false); // dismissing also drops a link's pending selection
     dispatch(setSelectedToken(null));
     dispatch(clearTreeSelection());
   }, [dispatch]);
 
   // Handle map background click - closes detail panel and clears tree highlight
   const handleMapBackgroundClick = useCallback(() => {
+    setLinkPending(false); // dismissing also drops a link's pending selection
     if (selectedTokenId || selectedTreeId) {
       dispatch(setSelectedToken(null));
       dispatch(clearTreeSelection());
@@ -130,5 +135,7 @@ export function useMapTokenSelection({
     handleTokenClick,
     handleDetailPanelClose,
     handleMapBackgroundClick,
+    selectedNftTokenId,
+    linkPending,
   };
 }

@@ -1,7 +1,7 @@
 import { test, expect, Page, Request } from '@playwright/test';
 
 /**
- * E2E tests for Issue #61 — server-side elevation proxy.
+ * E2E tests for Issue #61 — third-party geo services are reached only from the server.
  *
  * Acceptance proof:
  *   1. No client-side fetch to api.open-meteo.com, cyberjapandata2.gsi.go.jp,
@@ -11,7 +11,6 @@ import { test, expect, Page, Request } from '@playwright/test';
  *      (AccountDropdown link coverage lives in the component test —
  *      src/components/features/Header/__tests__/AccountDropdown.test.tsx.)
  *   3. NewMintModal displays the privacy disclosure with a link to /privacy.
- *   4. /api/elevation responds 200 with the documented shape.
  */
 
 const FORBIDDEN_HOSTS = [
@@ -54,20 +53,9 @@ test.describe('Elevation proxy — no direct fetch to third-party hosts', () => 
     // Give any debounced slice dispatches time to settle.
     await page.waitForTimeout(3000);
 
-    // Negative assertion only.
-    //
-    // The homepage does NOT exercise client-side `/api/elevation` under the
-    // current slice wiring: NewMintModal / ChainMintModal dispatch only
-    // `fetchCurrentLocation()`, and mint-time elevation is computed
-    // server-side inside `/api/signature`. The only client-side caller of
-    // `fetchElevationViaProxy` is `fetchElevationForAR`, which fires on
-    // `/ar` entry — covered by the AR test below. An earlier revision of
-    // this test added a positive `/api/elevation?` assertion here, but
-    // Codex correctly pointed out it would always fail because no
-    // homepage UI path triggers it.
-    //
-    // The negative assertion remains meaningful: even if a regression
-    // re-exposed a third-party host, this catches it.
+    // Negative assertion only: the browser never asks for elevation — mint-time
+    // elevation is computed server-side inside `/api/signature`. Even if a
+    // regression re-exposed a third-party host, this catches it.
     await expectNoForbiddenHosts(urls);
   });
 
@@ -87,74 +75,7 @@ test.describe('Elevation proxy — no direct fetch to third-party hosts', () => 
     // contact the third-party geo hosts directly. (The old ONNX /ar variant
     // of this test and its fetchElevationForAR rationale left with that
     // subsystem — see the `onnx-skyseg-final` git tag.)
-    //
-    // Positive proof of the proxy being wired is provided by:
-    //   - lib/elevation/__tests__/client.test.ts (URL, credentials, errors)
-    //   - lib/elevation/__tests__/route.test.ts (server-side behavior)
-    //   - this spec's direct API contract test below (`GET /api/elevation`)
-    // The negative assertion remains meaningful as a regression guard.
     await expectNoForbiddenHosts(urls);
-  });
-});
-
-test.describe('Elevation proxy — direct API contract', () => {
-  test('GET /api/elevation responds with a documented contract envelope', async ({ request }) => {
-    const res = await request.get('/api/elevation?lat=35.6584&lon=139.7454&mode=default');
-
-    // Two documented status codes per the route contract:
-    //   - 200 when at least one upstream (GSI / Open-Meteo) succeeds
-    //   - 503 when BOTH upstreams fail (offline CI, blackholed network,
-    //     transient provider outage)
-    //
-    // We accept either here so this E2E spec does not require live access
-    // to api.open-meteo.com / cyberjapandata2.gsi.go.jp from the dev
-    // server / CI runner (Codex PR #124 review on commit f8f9fc8).
-    // Deterministic coverage of each path lives in
-    // `lib/elevation/__tests__/route.test.ts` (upstreams mocked).
-    expect([200, 503]).toContain(res.status());
-
-    const body = (await res.json()) as Record<string, unknown>;
-
-    if (res.status() === 200) {
-      expect(body).toHaveProperty('elevation');
-      expect(typeof body.elevation).toBe('number');
-      expect(['gsi', 'open-meteo', 'default']).toContain(body.source);
-      expect(typeof body.cached).toBe('boolean');
-      // Cache-safe success body: no `requestId` / no `timestamp` (they would
-      // be cached by CloudFront and become misleading trace IDs).
-      expect(body.requestId).toBeUndefined();
-      expect(body.timestamp).toBeUndefined();
-    } else {
-      // 503 path — both upstreams unreachable. Must still be a no-store
-      // error envelope with `requestId` + `timestamp` for log correlation,
-      // per the documented contract.
-      expect(res.headers()['cache-control']).toBe('no-store');
-      expect(body.error).toBe('SERVICE_UNAVAILABLE');
-      expect(body.requestId).toBeDefined();
-      expect(body.timestamp).toBeDefined();
-    }
-  });
-
-  // CI-flaky: the in-memory rate-limit store in local dev resets per-process,
-  // and a real Upstash test would burn the budget for other concurrent tests.
-  test('rate-limit returns 429 after the budget is exhausted', async ({ request }) => {
-    test.skip(!!process.env.CI, 'rate-limit test skipped on CI');
-    let limited = false;
-    for (let i = 0; i < 35; i += 1) {
-      // Cache-bust so CloudFront does not absorb subsequent requests in
-      // staging-style environments; locally the dev server has no CDN so
-      // the param is a no-op but harmless.
-      const res = await request.get(
-        `/api/elevation?lat=35.6584&lon=139.7454&mode=default&rltest=${i}`,
-      );
-      if (res.status() === 429) {
-        limited = true;
-        const retryAfter = res.headers()['retry-after'];
-        expect(retryAfter).toBeDefined();
-        break;
-      }
-    }
-    expect(limited, '/api/elevation did not rate-limit within 35 rapid requests').toBe(true);
   });
 });
 
@@ -252,7 +173,7 @@ test.describe('Mint disclosure', () => {
     // or off-chain temporary beacon (Light) phrasing is acceptable. Both
     // variants disclose the coordinates and the message (no longer as one
     // contiguous phrase — the #156 copy words them separately; exact literals
-    // are pinned by mintPrivacyDisclosure.test.ts).
+    // are pinned by MintDialogContent.a11y.test.tsx).
     await expect(disclosure).toContainText(/coordinates/i);
     await expect(disclosure).toContainText(/message/i);
     // The /privacy link was restored by Issue #156 once the redesigned page

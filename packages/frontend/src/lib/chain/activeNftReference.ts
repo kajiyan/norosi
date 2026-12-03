@@ -18,9 +18,10 @@
  */
 
 import { getChainId, getChainName } from './chainUtils';
-import { getActiveChainName } from './tokenUrls';
+import { buildItemUrl, getActiveChainName } from './tokenUrls';
 import { getActiveContractAddress } from './activeContract';
 import { isValidEncodedTokenId } from '@/lib/validation/encodedTokenId';
+import { LEGACY_CONTRACT_ADDRESSES } from '@/constants';
 
 /**
  * The active deployment's identity for one NFT, in canonical form.
@@ -48,6 +49,25 @@ export interface ActiveNftReference {
 const CANONICAL_DECIMAL_RE = /^(0|[1-9]\d*)$/;
 
 /**
+ * The part of an item URL that does not depend on which contract it names: the chain must be
+ * the active one, and the token id a canonical decimal that decodes to coordinates. One rule
+ * for the item page and for the legacy redirect.
+ */
+function namesActiveChainAndValidTokenId(
+  chainParam: string,
+  tokenIdParam: string,
+  activeChainSlug: string,
+): boolean {
+  // Non-active chains (including formerly-supported ones like sepolia) are a
+  // mismatch by definition — each stage ships exactly one chain.
+  return (
+    chainParam.toLowerCase() === activeChainSlug &&
+    CANONICAL_DECIMAL_RE.test(tokenIdParam) &&
+    isValidEncodedTokenId(tokenIdParam)
+  );
+}
+
+/**
  * Resolve route params against the active deployment.
  *
  * @returns the canonical {@link ActiveNftReference}, or `null` when the params
@@ -66,12 +86,8 @@ export function resolveActiveItemNftReference(
   const chainId = getChainId();
   const chainSlug = getActiveChainName();
 
-  // Non-active chains (including formerly-supported ones like sepolia) are a
-  // mismatch by definition — each stage ships exactly one chain.
-  if (chainParam.toLowerCase() !== chainSlug) return null;
+  if (!namesActiveChainAndValidTokenId(chainParam, tokenIdParam, chainSlug)) return null;
   if (addressParam.toLowerCase() !== contractAddress.toLowerCase()) return null;
-  if (!CANONICAL_DECIMAL_RE.test(tokenIdParam)) return null;
-  if (!isValidEncodedTokenId(tokenIdParam)) return null;
 
   return {
     chainId,
@@ -81,4 +97,43 @@ export function resolveActiveItemNftReference(
     contractAddress,
     tokenId: tokenIdParam,
   };
+}
+
+/**
+ * Where an item URL that names a LEGACY contract should redirect.
+ *
+ * The on-chain `external_url` of a replaced contract's tokens points at
+ * `/item/<chain>/<old contract>/<tokenId>` forever. When that contract's tokens
+ * were re-minted 1:1 into the active one ({@link LEGACY_CONTRACT_ADDRESSES}),
+ * the same tokenId is the same NFT, so the link should land on it.
+ *
+ * This never widens what the item page renders: the result is a URL for the
+ * ACTIVE contract, which then goes through {@link resolveActiveItemNftReference}
+ * like any other request. A foreign (unlisted) address still gets `null` → 404.
+ *
+ * @param legacyAddresses Injectable for tests; defaults to the active chain's list.
+ * @returns `/item/<active chain>/<active contract>/<tokenId>` (no locale prefix),
+ *   or `null` when the params don't name a listed legacy contract on the active
+ *   chain with a canonical, structurally-valid token id.
+ * @throws when the deployment itself is misconfigured (same as the resolver above).
+ */
+export function resolveLegacyItemRedirectPath(
+  chainParam: string,
+  addressParam: string,
+  tokenIdParam: string,
+  legacyAddresses: readonly string[] = LEGACY_CONTRACT_ADDRESSES[getChainId()] ?? [],
+): string | null {
+  const contractAddress = getActiveContractAddress();
+  const chainSlug = getActiveChainName();
+
+  // The same chain / token id rule as the item page itself: a redirect must never point at a
+  // URL that page would then answer with 404.
+  if (!namesActiveChainAndValidTokenId(chainParam, tokenIdParam, chainSlug)) return null;
+  const address = addressParam.toLowerCase();
+  // The active contract is never "legacy" (a stale list entry must not redirect to itself).
+  if (address === contractAddress.toLowerCase()) return null;
+  if (!legacyAddresses.some((legacy) => legacy.toLowerCase() === address)) return null;
+
+  // The one place that knows the item URL shape, so the redirect target cannot drift from it.
+  return buildItemUrl(tokenIdParam);
 }

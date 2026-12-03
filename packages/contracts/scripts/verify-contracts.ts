@@ -2,15 +2,6 @@ import hre, { run } from 'hardhat';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// Chain name mapping (same as deploy.ts)
-const CHAIN_NAMES: Record<string, string> = {
-  amoy: 'amoy',
-  polygon: 'polygon',
-  sepolia: 'sepolia',
-  hardhat: 'amoy',
-  localhost: 'amoy',
-};
-
 interface DeploymentInfo {
   network: string;
   chainId: number;
@@ -20,15 +11,20 @@ interface DeploymentInfo {
     DateTime: string;
     GeoMath: string;
     GeoMetadata: string;
-    NOROSIFont: string;
+    NOROSIIcons: string;
     Fumi: string;
     GeoRelationalNFT: string;
   };
-  // Issue #151: optional for backward-compat with pre-#151 deployment manifests
-  authorizedSigner?: string;
-  // Issue #187: optional for backward-compat with pre-#187 manifests (ERC-2981 royalty)
-  royaltyReceiver?: string;
-  royaltyBps?: number;
+  // GeoRelationalNFT constructor args recorded by deploy.ts (Issue #151 / #187).
+  // `initialAuthorizedSigner` is the value passed to the constructor; `authorizedSigner` is the
+  // current signer and may have been rotated since, so it is only a fallback for old manifests.
+  initialAuthorizedSigner?: string;
+  // Renderer passed to the constructor; `contracts.GeoMetadata` is the fallback for a manifest
+  // written before any setRenderer swap.
+  initialRenderer?: string;
+  authorizedSigner: string;
+  royaltyReceiver: string;
+  royaltyBps: number;
 }
 
 type VerifyTask = {
@@ -39,13 +35,11 @@ type VerifyTask = {
 
 async function main() {
   const networkName = hre.network.name;
-  const chainName = CHAIN_NAMES[networkName] || networkName;
 
   console.log('\n' + '='.repeat(70));
   console.log('Contract Verification');
   console.log('='.repeat(70));
   console.log('\n  Network:   ', networkName);
-  console.log('  Chain Name:', chainName);
 
   // Load deployment file
   const filepath = path.join(
@@ -65,7 +59,7 @@ async function main() {
     'DateTime',
     'GeoMath',
     'GeoMetadata',
-    'NOROSIFont',
+    'NOROSIIcons',
     'Fumi',
     'GeoRelationalNFT',
   ];
@@ -75,61 +69,42 @@ async function main() {
     console.error('  Re-deploy or check the file: ' + filepath);
     process.exit(1);
   }
+  // A royaltyBps of 0 is a valid config, so check for presence, not truthiness.
+  if (!raw.authorizedSigner || raw.royaltyReceiver === undefined || raw.royaltyBps === undefined) {
+    console.error(
+      '\n  Deployment file missing authorizedSigner / royaltyReceiver / royaltyBps ' +
+        '(the GeoRelationalNFT constructor args).',
+    );
+    console.error('  Re-deploy or check the file: ' + filepath);
+    process.exit(1);
+  }
   const deployment: DeploymentInfo = raw;
   const c = deployment.contracts;
 
   console.log('  Deployer:  ', deployment.deployer);
   console.log('  Deployed:  ', deployment.timestamp);
 
-  // Issue #151: counters must be declared before the conditional task array
-  // construction so the pre-#151 manifest skip path can bump failCount.
   let successCount = 0;
   let failCount = 0;
 
-  // Verification tasks. GeoRelationalNFT verification needs all 7 constructor
-  // args: authorizedSigner (post-#151) plus royaltyReceiver/royaltyBps (post-#187).
-  // Manifests missing any of these are skipped with a warning so the rest of the
-  // suite still verifies. Use `!== undefined` for the royalty fields — a
-  // royaltyBps of 0 is a valid config and must NOT be treated as absent.
-  const baseTasks: VerifyTask[] = [
+  const tasks: VerifyTask[] = [
     { name: 'DateTime', address: c.DateTime, args: [] },
     { name: 'GeoMath', address: c.GeoMath, args: [] },
-    { name: 'GeoMetadata', address: c.GeoMetadata, args: [] },
-    { name: 'NOROSIFont', address: c.NOROSIFont, args: [] },
-    { name: 'Fumi', address: c.Fumi, args: [c.DateTime, c.NOROSIFont] },
+    { name: 'NOROSIIcons', address: c.NOROSIIcons, args: [] },
+    { name: 'Fumi', address: c.Fumi, args: [c.DateTime, c.NOROSIIcons] },
+    { name: 'GeoMetadata', address: c.GeoMetadata, args: [c.Fumi] },
+    {
+      name: 'GeoRelationalNFT',
+      address: c.GeoRelationalNFT,
+      args: [
+        c.GeoMath,
+        deployment.initialRenderer ?? c.GeoMetadata,
+        deployment.initialAuthorizedSigner ?? deployment.authorizedSigner,
+        deployment.royaltyReceiver,
+        deployment.royaltyBps,
+      ],
+    },
   ];
-
-  let tasks: VerifyTask[];
-  if (
-    deployment.authorizedSigner &&
-    deployment.royaltyReceiver !== undefined &&
-    deployment.royaltyBps !== undefined
-  ) {
-    tasks = [
-      ...baseTasks,
-      {
-        name: 'GeoRelationalNFT',
-        address: c.GeoRelationalNFT,
-        args: [
-          c.Fumi,
-          c.GeoMath,
-          c.GeoMetadata,
-          chainName,
-          deployment.authorizedSigner,
-          deployment.royaltyReceiver,
-          deployment.royaltyBps,
-        ],
-      },
-    ];
-  } else {
-    console.warn(
-      `\n  ⚠️  GeoRelationalNFT verify skipped: deployment manifest is missing 'authorizedSigner' ` +
-        `(pre-#151) or 'royaltyReceiver'/'royaltyBps' (pre-#187). Re-run pnpm deploy:${networkName} ` +
-        `with the current contract code to regenerate the manifest.`,
-    );
-    failCount++;
-    tasks = baseTasks;
-  }
 
   for (const task of tasks) {
     console.log(`\n  Verifying ${task.name} at ${task.address}...`);

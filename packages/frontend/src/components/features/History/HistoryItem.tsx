@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useMemo, useRef, useState, useEffect } from 'react';
-import { HISTORY_SIZES, MESSAGE_CONSTANTS } from './constants';
+import React, { useMemo, useRef } from 'react';
+import { MESSAGE_CONSTANTS } from './constants';
 import { useMessageMarquee } from '@/hooks';
+import { useOnScreen } from '@/hooks/useOnScreen';
 import { QuoteIcon, TelescopeIcon } from '@/components/ui/Icons';
-import Link from 'next/link';
+import { Link } from '@/i18n/navigation';
 import { buildItemUrl } from '@/lib/chain/tokenUrls';
 import { cn } from '@/lib/cn';
 import { formatDistanceFromMeters } from '@/lib/formatDistance';
@@ -29,46 +30,14 @@ const MessageComponent: React.FC<MessageProps> = ({
 }) => {
   const textRef = useRef<HTMLSpanElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(true);
+  const rotatorRef = useRef<HTMLDivElement>(null);
+  const visible = useOnScreen(rootRef);
 
   const { period, ready, repeatCount } = useMessageMarquee(textRef, {
     gap: gapPx,
-    viewportLength: HISTORY_SIZES.MSG_HEIGHT,
+    viewportRef: rotatorRef,
     text: msg,
   });
-
-  useEffect(() => {
-    const rootEl = rootRef.current;
-    if (!rootEl || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-
-    let armed = false;
-    const armTimer = window.setTimeout(() => {
-      armed = true;
-    }, 600);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        const isIntersecting = entry.isIntersecting && entry.intersectionRatio > 0;
-        if (isIntersecting) {
-          setVisible(true);
-        } else if (armed) {
-          setVisible(false);
-        }
-      },
-      { threshold: [0, 0.05] },
-    );
-
-    observer.observe(rootEl);
-
-    return () => {
-      clearTimeout(armTimer);
-      observer.disconnect();
-    };
-  }, []);
 
   const messageVars = useMemo(
     () =>
@@ -92,7 +61,7 @@ const MessageComponent: React.FC<MessageProps> = ({
         color: textColor,
       }}
     >
-      <div className="history-message-rotator">
+      <div ref={rotatorRef} className="history-message-rotator">
         <div
           className={cn(
             'history-marquee-track',

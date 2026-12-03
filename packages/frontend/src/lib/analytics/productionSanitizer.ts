@@ -17,6 +17,8 @@
  * browser/session data and public blockchain activity.
  */
 
+import { splitLocale } from '@/i18n/config';
+
 /** Canonical origin sent as `page_location` for every production event. */
 export const PRODUCTION_ANALYTICS_ORIGIN = 'https://norosi.xyz';
 
@@ -36,7 +38,7 @@ const OTHER: SafeRoute = { pagePath: '/other', pageTitle: 'Other' };
 
 // Same shape the catch-all coords route accepts (see lib/navigation/arBoundary.ts):
 // `@lat,lon[,<zoom>z]`, decoded.
-const COORDS_SEGMENT = /^@-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?(?:,\d+z)?$/;
+const COORDS_SEGMENT = /^@-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?z)?$/;
 const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const CHAIN_SEGMENT = /^[a-z][a-z0-9_-]*$/i;
 const TOKEN_ID_SEGMENT = /^\d+$/;
@@ -66,6 +68,19 @@ export function sanitizeProductionRoute(pathname: string): SafeRoute {
   // Normalize a single trailing slash (except root).
   if (path.length > 1 && path.endsWith('/')) path = path.slice(0, -1);
 
+  // Locale-prefixed URLs (/ja/…, /en/…) keep their prefix on the template, so
+  // reports can still split by language; the rest is matched as usual.
+  const { prefix, path: unprefixed } = splitLocale(path);
+  const route = routeTemplate(unprefixed);
+  if (!prefix || route === OTHER) return route;
+  return {
+    pagePath: route.pagePath === '/' ? prefix : prefix + route.pagePath,
+    pageTitle: route.pageTitle,
+  };
+}
+
+/** Route template for a decoded, normalized pathname without a locale prefix. */
+function routeTemplate(path: string): SafeRoute {
   if (path === '/') return { pagePath: '/', pageTitle: 'Map' };
   if (path === '/ar') return { pagePath: '/ar', pageTitle: 'AR' };
   if (path === '/privacy') return { pagePath: '/privacy', pageTitle: 'Privacy Policy' };
@@ -144,7 +159,10 @@ const KNOWN_MINTING_ERROR_CODES = new Set([
   'INSUFFICIENT_FUNDS',
   'H3_MISMATCH',
   'SIGNATURE_INVALID',
+  'SIGNATURE_MALFORMED',
   'TOKEN_EXISTS',
+  'TREE_FULL',
+  'CONTRACT_PAUSED',
   'CONTRACT_ERROR',
   'CONTRACT_MISMATCH',
   'RPC_ERROR',
@@ -152,6 +170,7 @@ const KNOWN_MINTING_ERROR_CODES = new Set([
   'CANCELLED',
   'AUTH_REQUIRED',
   'AUTH_UNAVAILABLE',
+  'WALLET_RESPONSE_LOST',
   'UNKNOWN_ERROR',
 ]);
 

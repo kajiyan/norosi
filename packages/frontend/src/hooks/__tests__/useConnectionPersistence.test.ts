@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { useConnectionPersistence } from '../useConnectionPersistence';
 import { useAccount } from 'wagmi';
 
@@ -60,7 +60,6 @@ describe('useConnectionPersistence', () => {
     renderHook(() => useConnectionPersistence());
 
     expect(window.localStorage.setItem).toHaveBeenCalledWith('norosi-wallet-connector', 'injected');
-    expect(window.localStorage.setItem).toHaveBeenCalledWith('norosi-wallet-connected', 'true');
   });
 
   it('should not store connector info when not connected', () => {
@@ -83,86 +82,6 @@ describe('useConnectionPersistence', () => {
     renderHook(() => useConnectionPersistence());
 
     expect(window.localStorage.removeItem).toHaveBeenCalledWith('norosi-wallet-connector');
-    expect(window.localStorage.removeItem).toHaveBeenCalledWith('norosi-wallet-connected');
-  });
-
-  it('should initialize from localStorage and maintain state when connected', async () => {
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
-    mockLocalStorage['norosi-wallet-connector'] = 'injected';
-
-    // Mock as connected with matching connector to test localStorage reading
-    mockUseAccount.mockReturnValue({
-      isConnected: true,
-      connector: mockConnector,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    const { result } = renderHook(() => useConnectionPersistence());
-
-    // When connected, the hook should quickly update to show connected state
-    // (either from initial localStorage read or from the connected effect)
-    await waitFor(() => {
-      expect(result.current.wasConnected).toBe(true);
-      expect(result.current.lastConnectorId).toBe('injected');
-    });
-
-    // Verify localStorage was updated for the connected state
-    expect(window.localStorage.setItem).toHaveBeenCalledWith('norosi-wallet-connector', 'injected');
-    expect(window.localStorage.setItem).toHaveBeenCalledWith('norosi-wallet-connected', 'true');
-  });
-
-  it('should read from localStorage on mount but clear when disconnected', async () => {
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
-    mockLocalStorage['norosi-wallet-connector'] = 'injected';
-
-    // Start disconnected to test that localStorage is read but then cleared
-    mockUseAccount.mockReturnValue({
-      isConnected: false,
-      connector: undefined,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    const { result } = renderHook(() => useConnectionPersistence());
-
-    // Should always show disconnected state when not connected, regardless of localStorage
-    expect(result.current.wasConnected).toBe(false);
-    expect(result.current.lastConnectorId).toBe(null);
-
-    // Wait to ensure effects have run
-    await waitFor(
-      () => {
-        expect(result.current.wasConnected).toBe(false);
-        expect(result.current.lastConnectorId).toBe(null);
-      },
-      { timeout: 100 },
-    );
-  });
-
-  it('should return false when no previous connection stored', () => {
-    mockUseAccount.mockReturnValue({
-      isConnected: false,
-      connector: undefined,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    const { result } = renderHook(() => useConnectionPersistence());
-
-    expect(result.current.wasConnected).toBe(false);
-    expect(result.current.lastConnectorId).toBe(null);
-  });
-
-  it('should handle server-side rendering gracefully', () => {
-    const originalWindow = global.window;
-    delete (global as unknown as { window: unknown }).window;
-
-    mockUseAccount.mockReturnValue({
-      isConnected: false,
-      connector: undefined,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    const { result } = renderHook(() => useConnectionPersistence());
-
-    expect(result.current.wasConnected).toBe(false);
-    expect(result.current.lastConnectorId).toBe(null);
-
-    global.window = originalWindow;
   });
 
   it('should update storage when connector changes', () => {
@@ -190,101 +109,26 @@ describe('useConnectionPersistence', () => {
     );
   });
 
-  // Issue #100: sticky LAST_CONNECTOR_HINT is written on successful connect
-  // (alongside WALLET_CONNECTOR) but never cleared on disconnect — so the
-  // AR popup-wallet guard can detect users whose Base Account SDK silently
-  // failed under /ar's same-origin COOP.
-
-  it('writes LAST_CONNECTOR_HINT alongside WALLET_CONNECTOR when connected', () => {
-    mockUseAccount.mockReturnValue({
-      isConnected: true,
-      connector: mockConnector,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    renderHook(() => useConnectionPersistence());
-
-    expect(window.localStorage.setItem).toHaveBeenCalledWith(
-      'norosi-wallet-connector-hint',
-      'injected',
-    );
-  });
-
-  it('does NOT remove LAST_CONNECTOR_HINT when disconnected (sticky)', () => {
-    mockUseAccount.mockReturnValue({
-      isConnected: false,
-      connector: undefined,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    renderHook(() => useConnectionPersistence());
-
-    expect(window.localStorage.removeItem).toHaveBeenCalledWith('norosi-wallet-connector');
-    expect(window.localStorage.removeItem).toHaveBeenCalledWith('norosi-wallet-connected');
-    // sticky hint must survive disconnect
-    expect(window.localStorage.removeItem).not.toHaveBeenCalledWith('norosi-wallet-connector-hint');
-  });
-
-  it('migrates existing WALLET_CONNECTOR to LAST_CONNECTOR_HINT on mount when hint is empty', () => {
-    // Pre-PR state: user already has WALLET_CONNECTOR='baseAccount' but no hint.
-    mockLocalStorage['norosi-wallet-connector'] = 'baseAccount';
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
-
-    mockUseAccount.mockReturnValue({
-      isConnected: false,
-      connector: undefined,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    renderHook(() => useConnectionPersistence());
-
-    // Migration must run BEFORE the disconnect branch clears WALLET_CONNECTOR
-    expect(window.localStorage.setItem).toHaveBeenCalledWith(
-      'norosi-wallet-connector-hint',
-      'baseAccount',
-    );
-  });
-
-  it('migration does NOT overwrite an existing hint', () => {
-    // User has both old WALLET_CONNECTOR and a more recent hint — hint wins.
-    mockLocalStorage['norosi-wallet-connector'] = 'baseAccount';
-    mockLocalStorage['norosi-wallet-connector-hint'] = 'walletConnect';
-
-    mockUseAccount.mockReturnValue({
-      isConnected: false,
-      connector: undefined,
-    } as unknown as ReturnType<typeof useAccount>);
-
-    renderHook(() => useConnectionPersistence());
-
-    // Should NOT call setItem with hint key during migration (only the
-    // disconnect branch may write other keys, but never the hint).
-    const hintWrites = (window.localStorage.setItem as jest.Mock).mock.calls.filter(
-      (args) => args[0] === 'norosi-wallet-connector-hint',
-    );
-    expect(hintWrites).toHaveLength(0);
-  });
-
-  // Issue #169: with reconnectOnMount=false the initial isConnected=false frame must NOT
-  // wipe the reconnect hint before the (condition-gated) useWalletReconnect can read it.
-  it('#169: clearOnDisconnect=false keeps WALLET_CONNECTOR/WALLET_CONNECTED (unresolved)', () => {
+  // The initial isConnected=false frame must NOT wipe the reconnect hint before the
+  // (1-render-delayed) useWalletReconnect can read it.
+  it('clearOnDisconnect=false keeps WALLET_CONNECTOR (first render)', () => {
     mockLocalStorage['norosi-wallet-connector'] = 'injected';
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
 
     mockUseAccount.mockReturnValue({
       isConnected: false,
       connector: undefined,
     } as unknown as ReturnType<typeof useAccount>);
 
-    // enabled=false (no save), clearOnDisconnect=false (pre-resolution).
+    // enabled=false (no save), clearOnDisconnect=false (first render).
     renderHook(() => useConnectionPersistence(false, false));
 
     expect(window.localStorage.removeItem).not.toHaveBeenCalledWith('norosi-wallet-connector');
-    expect(window.localStorage.removeItem).not.toHaveBeenCalledWith('norosi-wallet-connected');
-    // The reconnect hint survives for useWalletReconnect to read after the condition resolves.
+    // The reconnect hint survives for useWalletReconnect to read once mounted.
     expect(mockLocalStorage['norosi-wallet-connector']).toBe('injected');
   });
 
-  it('#169: clearOnDisconnect=true clears on disconnect (resolved / normal)', () => {
+  it('clearOnDisconnect=true clears on disconnect (mounted)', () => {
     mockLocalStorage['norosi-wallet-connector'] = 'injected';
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
 
     mockUseAccount.mockReturnValue({
       isConnected: false,
@@ -294,7 +138,6 @@ describe('useConnectionPersistence', () => {
     renderHook(() => useConnectionPersistence(true, true));
 
     expect(window.localStorage.removeItem).toHaveBeenCalledWith('norosi-wallet-connector');
-    expect(window.localStorage.removeItem).toHaveBeenCalledWith('norosi-wallet-connected');
   });
 
   // Issue #135: while a connect/reconnect is IN FLIGHT (isConnected=false but isConnecting or
@@ -304,7 +147,6 @@ describe('useConnectionPersistence', () => {
   // useWalletReconnect's stand-down. Only a genuine terminal disconnect should clear the hint.
   it('#135: does NOT clear the reconnect hint while wagmi is connecting (in flight)', () => {
     mockLocalStorage['norosi-wallet-connector'] = 'injected';
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
 
     mockUseAccount.mockReturnValue({
       isConnected: false,
@@ -316,13 +158,11 @@ describe('useConnectionPersistence', () => {
     renderHook(() => useConnectionPersistence(true, true));
 
     expect(window.localStorage.removeItem).not.toHaveBeenCalledWith('norosi-wallet-connector');
-    expect(window.localStorage.removeItem).not.toHaveBeenCalledWith('norosi-wallet-connected');
     expect(mockLocalStorage['norosi-wallet-connector']).toBe('injected');
   });
 
   it('#135: does NOT clear the reconnect hint while wagmi is reconnecting (in flight)', () => {
     mockLocalStorage['norosi-wallet-connector'] = 'injected';
-    mockLocalStorage['norosi-wallet-connected'] = 'true';
 
     mockUseAccount.mockReturnValue({
       isConnected: false,

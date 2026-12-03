@@ -1,23 +1,17 @@
 'use client';
 
 import { ReactNode, useState, useCallback, useRef, useEffect } from 'react';
-import { usePathname } from 'next/navigation';
-import Link from 'next/link';
+import { useTranslations } from 'next-intl';
+import { Link, usePathname } from '@/i18n/navigation';
 import { ConnectButton } from '@rainbow-me/rainbowkit';
 import { useDisconnect, useAccount } from 'wagmi';
 import { Header } from '@/components/features/Header';
 import { ReadServiceRetryBanner } from '@/components/features/ReadServiceRetryBanner';
-import { Bar, BarItem } from '@/components/ui/Bar';
-import {
-  HomeIcon,
-  PlusIcon,
-  PlusLineIcon,
-  UserIcon,
-  RerayIcon,
-  RerayLineIcon,
-} from '@/components/ui/Icons';
+import { Bar, BarItem, BarCenterButton } from '@/components/ui/Bar';
+import { HomeIcon, UserIcon } from '@/components/ui/Icons';
 import { ErrorBoundary } from '@/components/ui';
 import { NewMintModal, ChainMintModal } from '@/components/features/modals';
+import { InfoDialogHost } from '@/components/features/InfoDialogHost';
 import { useSelectedNFTInRange } from '@/hooks/useSelectedNFTInRange';
 import { useSignalCleanup } from '@/hooks/useSignalCleanup';
 import { useSessionCutoffBootstrap } from '@/hooks/useSessionCutoffBootstrap';
@@ -25,7 +19,8 @@ import { useSessionCutoffBootstrap } from '@/hooks/useSessionCutoffBootstrap';
 // setups don't need to add this hook — mirrors NewMintModal / ChainMintModal.
 import { useTargetChainSwitch } from '@/hooks/useTargetChainSwitch';
 import { tracker } from '@/lib/analytics';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
+import { withoutMapPosition } from '@/lib/coordinateUrl';
+import { mintsOnChain } from '@/utils/signalId';
 
 interface ModalState {
   newMint: boolean;
@@ -37,6 +32,7 @@ interface ClientLayoutProps {
 }
 
 export function ClientLayout({ children }: ClientLayoutProps) {
+  const tBar = useTranslations('Shell.bar');
   const pathname = usePathname();
   const { disconnect } = useDisconnect();
   const [modalState, setModalState] = useState<ModalState>({
@@ -63,21 +59,6 @@ export function ClientLayout({ children }: ClientLayoutProps) {
   // #286: the ONNX /ar route and its popup-blocking COOP are gone — see the
   // `onnx-skyseg-final` git tag; popups work on /ar8.)
 
-  // Experiment #169: in conditions A/B the mint affordances change.
-  // - A (disableWalletAutoConnect): force temporary (Light) posts, hide Connect/My Collection.
-  // - A/B (!showReferenceVisualization): no relay/chain mint, ignore parent → standalone mint.
-  // `effectiveInRange` also requires `isResolved` to avoid a "Relay" flash before resolution.
-  const { isResolved, showReferenceVisualization, disableWalletAutoConnect } =
-    useExperimentCondition();
-  const experimentReferencesActive = isResolved && showReferenceVisualization;
-  // Refs so the stable (useCallback([])) handlers can read current experiment state.
-  const disableWalletAutoConnectRef = useRef(disableWalletAutoConnect);
-  const experimentReferencesActiveRef = useRef(experimentReferencesActive);
-  useEffect(() => {
-    disableWalletAutoConnectRef.current = disableWalletAutoConnect;
-    experimentReferencesActiveRef.current = experimentReferencesActive;
-  }, [disableWalletAutoConnect, experimentReferencesActive]);
-
   // Periodically remove expired signals from Redux (every 5 min)
   useSignalCleanup();
 
@@ -87,7 +68,8 @@ export function ClientLayout({ children }: ClientLayoutProps) {
   // resolved cutoff status; otherwise the on-chain mint gate would stay stuck on `idle`.
   useSessionCutoffBootstrap();
 
-  const isHome = pathname === '/';
+  // The map keeps its position in the URL (`/@lat,lng,zoomz`); that is still Home.
+  const isHome = withoutMapPosition(pathname) === '/';
   const isCollection = pathname.startsWith('/collection');
 
   // Stable handlers with useCallback — use refs to avoid re-renders in BarItem
@@ -96,18 +78,11 @@ export function ClientLayout({ children }: ClientLayoutProps) {
     const token = selectedTokenRef.current;
     const connected = isConnectedRef.current;
 
-    // Experiment #169: never depend on raw connected/inRange. In A force temporary
-    // (no on-chain signing); in A/B ignore the parent so no chain reference is recorded.
-    const forceTemporary = disableWalletAutoConnectRef.current;
-    const effectiveConnected = !forceTemporary && connected;
-    const effectiveInRange = experimentReferencesActiveRef.current && inRange;
-
     tracker.track('mint_dialog_opened', {
-      // Disconnected users can only post signals (Light); connected users
-      // with a signal parent in range also post signals (signal chaining).
-      // #169: effective* so A is recorded as 'signal' and B never as a chained signal.
-      mint_type: !effectiveConnected ? 'signal' : effectiveInRange && token ? 'signal' : 'new',
-      has_parent_ref: effectiveInRange && !!token,
+      // The branch NewMintModal submits on: disconnected users and a signal parent
+      // in range post signals (Light / signal chaining); everything else mints.
+      mint_type: mintsOnChain(connected, token?.id, inRange) ? 'new' : 'signal',
+      has_parent_ref: inRange && !!token,
     });
     setModalState((prev) => ({ ...prev, newMint: true }));
   }, []);
@@ -124,26 +99,6 @@ export function ClientLayout({ children }: ClientLayoutProps) {
     setModalState((prev) => ({ ...prev, chainMint: true }));
   }, []);
 
-  // Listener for the `?action=mint` deep link: the Map page consumes the
-  // query param exactly once and dispatches this event (rAF-deferred), and we
-  // open the normal mint dialog. Listener is registered once on mount so the
-  // deferred dispatch is always caught. (The other producer — the retired
-  // Issue #100 popup-wallet guard's sessionStorage handoff — left in #286.)
-  useEffect(() => {
-    const handler = () => {
-      tracker.track('mint_dialog_opened', {
-        // #169: A forces temporary post → record as 'signal'.
-        mint_type: disableWalletAutoConnectRef.current ? 'signal' : 'new',
-        has_parent_ref: false,
-      });
-      setModalState((prev) => ({ ...prev, newMint: true }));
-    };
-    window.addEventListener('norosi:open-new-mint', handler as EventListener);
-    return () => {
-      window.removeEventListener('norosi:open-new-mint', handler as EventListener);
-    };
-  }, []);
-
   const handleCloseChainMint = useCallback(() => {
     setModalState((prev) => ({ ...prev, chainMint: false }));
   }, []);
@@ -153,36 +108,25 @@ export function ClientLayout({ children }: ClientLayoutProps) {
       <ConnectButton.Custom>
         {({ account, chain, openConnectModal, mounted }) => {
           const connected = mounted && account && chain;
-          const isSelectedSignal = selectedToken?.id.startsWith('sig_') ?? false;
 
-          // Experiment #169: corrected values so A/B never depend on raw connected/inRange.
-          // A → effectiveConnected false (label "Light"); A/B → effectiveInRange false (no "Relay").
-          const effectiveConnected = !disableWalletAutoConnect && !!connected;
-          const effectiveInRange = experimentReferencesActive && isInRange;
+          // Bar center button: look, label and click target all read wagmi's isConnected,
+          // as NewMintModal / ChainMintModal do (RainbowKit's `connected` stays true while
+          // wagmi is 'connecting' with an earlier connection's address).
+          // onChain = the press mints an NFT; false = it posts a temporary signal.
+          const onChain = mintsOnChain(isConnected, selectedToken?.id, isInRange);
 
-          // ChainMintModal is only for on-chain NFT → NFT relay
-          // Signal selected → always NewMintModal (Light post with parent chaining)
-          const canChainMint = effectiveInRange && effectiveConnected && !isSelectedSignal;
+          // ChainMintModal is only for on-chain NFT → NFT relay; a signal parent in range
+          // goes to NewMintModal (Light post with parent chaining).
+          const canChainMint = isInRange && onChain;
 
-          // Bar center button: icon and label vary by wallet + relay state
-          const mintIcon = effectiveInRange ? (
-            canChainMint ? (
-              <RerayIcon size={24} />
-            ) : (
-              <RerayLineIcon size={24} />
-            )
-          ) : effectiveConnected ? (
-            <PlusIcon size={24} />
-          ) : (
-            <PlusLineIcon size={24} />
-          );
-          const mintLabel = effectiveInRange ? 'Relay' : effectiveConnected ? 'Mint' : 'Light';
+          // The label (= accessible name) tracks wallet + relay state;
+          // whether the selected smoke is in sight is shown on the map (SightLine).
+          const mintLabel = isInRange ? tBar('relay') : isConnected ? tBar('mint') : tBar('light');
 
           // Wrong-network: connected but the wallet is on a chain the app does
           // not ship (each deployment has a single application chain, so
-          // RainbowKit flags every other chain as `unsupported`). #169: never
-          // surface it in condition A (all wallet controls are hidden there).
-          const wrongNetwork = !disableWalletAutoConnect && !!connected && !!chain?.unsupported;
+          // RainbowKit flags every other chain as `unsupported`).
+          const wrongNetwork = !!connected && !!chain?.unsupported;
 
           return (
             <div>
@@ -204,35 +148,27 @@ export function ClientLayout({ children }: ClientLayoutProps) {
                 showWrongNetwork={wrongNetwork}
                 onSwitchNetwork={onSwitchNetwork}
                 isSwitching={isSwitching}
-                // #169: condition A hides all wallet controls (Connect + AccountDropdown).
-                hideWalletControls={disableWalletAutoConnect}
               />
 
               <Bar>
                 <BarItem
                   icon={<HomeIcon size={24} />}
-                  label="Home"
+                  label={tBar('home')}
                   isActive={isHome}
-                  isFirst
                   asChild
                 >
                   <Link href="/" />
                 </BarItem>
-                <BarItem
-                  icon={mintIcon}
+                <BarCenterButton
+                  onChain={onChain}
                   label={mintLabel}
-                  showLeftBorder
                   onClick={canChainMint ? handleOpenChainMint : handleOpenNewMint}
                 />
-                {/* #169: condition A hides both "My Collection" and "Connect wallet"
-                    so the participant stays unconnected (ephemeral Light only). */}
-                {disableWalletAutoConnect ? null : effectiveConnected && account?.address ? (
+                {connected && account?.address ? (
                   <BarItem
                     icon={<UserIcon size={24} />}
-                    label="My Collection"
+                    label={tBar('myCollection')}
                     isActive={isCollection}
-                    showLeftBorder
-                    isLast
                     asChild
                   >
                     <Link href={`/collection/${account.address}`} />
@@ -240,11 +176,8 @@ export function ClientLayout({ children }: ClientLayoutProps) {
                 ) : (
                   <BarItem
                     icon={<UserIcon size={24} />}
-                    label="Connect wallet"
-                    showLeftBorder
-                    isLast
+                    label={tBar('connectWallet')}
                     onClick={openConnectModal}
-                    className="opacity-50"
                   />
                 )}
               </Bar>
@@ -263,12 +196,11 @@ export function ClientLayout({ children }: ClientLayoutProps) {
           onClose={handleCloseNewMint}
           selectedToken={selectedToken}
           isParentInRange={isInRange}
-          // #169: A forces temporary (Light) even if briefly connected; A/B ignore the
-          // parent so no chain reference is recorded (basic mint / standalone Light).
-          forceTemporaryPost={disableWalletAutoConnect}
-          ignoreParent={!showReferenceVisualization}
         />
         <ChainMintModal isOpen={modalState.chainMint} onClose={handleCloseChainMint} />
+        {/* The Information dialog for every page: the map/AR ⓘ buttons dispatch
+            `norosi:open-info`, and the first visit opens it once. */}
+        <InfoDialogHost />
       </ErrorBoundary>
     </div>
   );

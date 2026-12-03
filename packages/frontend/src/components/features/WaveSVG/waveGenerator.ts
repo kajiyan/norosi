@@ -27,8 +27,6 @@ import {
 import { sin1e5, calculateMainFadeTable, calculateParentFadeTable } from './sineLUT';
 import type { WavePathData, WaveParams } from './types';
 
-// Re-export shared wave utility for backward compatibility
-export { getWaveCountFromRefs } from '@/lib/waveUtils';
 import { getWaveCountFromRefs } from '@/lib/waveUtils';
 
 // Pre-calculate fade tables (singleton pattern)
@@ -142,7 +140,8 @@ function calculateWaveOffsets(
 
   // 1:2:1 smoothing filter
   for (let k = 1; k < nSeg; k++) {
-    off[k] = Math.floor((off[k - 1] + off[k] * 2 + off[k + 1]) / 4);
+    // Offsets are signed; Fumi.sol divides with Solidity's signed division (toward zero).
+    off[k] = Math.trunc((off[k - 1] + off[k] * 2 + off[k + 1]) / 4);
   }
 
   return off;

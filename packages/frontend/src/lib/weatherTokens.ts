@@ -73,21 +73,18 @@ export const WEATHER_TOKEN_COLOR_BY_ID: Record<
   12: WEATHER_TOKEN_COLOR_VARS.mistFog,
 } as const;
 
-export const DEFAULT_WEATHER_TOKEN_COLOR = WEATHER_TOKEN_COLOR_VARS.fallback;
-
 /**
- * Fallback colorIndex for when weather data is unavailable.
- * Used when wallet is not connected or weather fetch fails.
- * Maps to WEATHER_TOKEN_COLORS.fallback (#B2B2B2).
+ * colorIndex for "no weather": 13, grey (WEATHER_TOKEN_COLORS.fallback, #B2B2B2).
+ *
+ * - In the UI: shown while the wallet is not connected or the weather has not arrived.
+ * - On the server: what `WeatherService` returns when the weather could not be fetched.
+ *   /api/weather shows it (grey smoke); /api/signature refuses to sign it (503), so no new token
+ *   records it — tokens minted before 2026-11-18 (#427) can carry it. How a 13 token is drawn is
+ *   the on-chain image's business:
+ *   the V1 contract draws a still image without smoke; V2 (#428) draws grey smoke that grows
+ *   with relays like any other, without the weather icon and without the Weather attribute.
  */
 export const FALLBACK_COLOR_INDEX = 13;
-
-export function getWeatherTokenColor(weatherId?: WeatherCondition) {
-  if (weatherId === undefined) {
-    return DEFAULT_WEATHER_TOKEN_COLOR;
-  }
-  return WEATHER_TOKEN_COLOR_BY_ID[weatherId] ?? DEFAULT_WEATHER_TOKEN_COLOR;
-}
 
 /**
  * Lookup for weather condition IDs → hex color value.

@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useMemo, useRef, useState, useEffect, memo } from 'react';
+import React, { useMemo, useRef, memo } from 'react';
 import { useMessageMarquee } from '@/hooks';
+import { useOnScreen } from '@/hooks/useOnScreen';
 import { cn } from '@/lib/cn';
-import { ANIMATION_CONSTANTS, MESSAGE_BAR_SIZES, MESSAGE_CONSTANTS } from './constants';
+import { MESSAGE_CONSTANTS } from './constants';
 import { getColorFromIndex, parseColorIndex } from './utils';
 import './TokenMessageBar.css';
 
@@ -32,46 +33,14 @@ const TokenMessageBarComponent: React.FC<TokenMessageBarProps> = ({
 }) => {
   const textRef = useRef<HTMLSpanElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(true);
+  const rotatorRef = useRef<HTMLDivElement>(null);
+  const visible = useOnScreen(rootRef);
 
   const { period, ready, repeatCount } = useMessageMarquee(textRef, {
     gap: gapPx,
-    viewportLength: MESSAGE_BAR_SIZES.MSG_HEIGHT,
+    viewportRef: rotatorRef,
     text: msg,
   });
-
-  useEffect(() => {
-    const rootEl = rootRef.current;
-    if (!rootEl || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-
-    let armed = false;
-    const armTimer = window.setTimeout(() => {
-      armed = true;
-    }, ANIMATION_CONSTANTS.VISIBILITY_ARM_DELAY_MS);
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        const isIntersecting = entry.isIntersecting && entry.intersectionRatio > 0;
-        if (isIntersecting) {
-          setVisible(true);
-        } else if (armed) {
-          setVisible(false);
-        }
-      },
-      { threshold: ANIMATION_CONSTANTS.VISIBILITY_THRESHOLD as unknown as number[] },
-    );
-
-    observer.observe(rootEl);
-
-    return () => {
-      clearTimeout(armTimer);
-      observer.disconnect();
-    };
-  }, []);
 
   // Calculate animation duration to maintain consistent visual speed
   // Speed prop is "seconds per 100px" - same logic as MapMarquee.tsx
@@ -100,7 +69,7 @@ const TokenMessageBarComponent: React.FC<TokenMessageBarProps> = ({
       className={cn('token-message-bar', className)}
       style={{ ...messageVars, ...style }}
     >
-      <div className="token-message-bar__rotator">
+      <div ref={rotatorRef} className="token-message-bar__rotator">
         <div
           className={cn(
             'token-message-bar__track',

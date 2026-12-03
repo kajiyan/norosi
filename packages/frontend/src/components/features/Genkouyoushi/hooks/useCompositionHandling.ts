@@ -1,6 +1,6 @@
 import { useCallback, useRef, useEffect } from 'react';
-import { stripAutoBreaksFromRendered, wrapAndMap } from '@/lib/genkouyoushiText';
-import { GENKOUYOUSHI_GRID, GENKOUYOUSHI_PERFORMANCE } from '../constants';
+import { applyDomEdit } from '@/lib/genkouyoushiIosText';
+import { GENKOUYOUSHI_PERFORMANCE } from '../constants';
 import { debugLog, traceInputEvent } from '../debugUtils';
 import { useDebouncedCallback } from '@/hooks/useDebouncedCallback';
 import { useThrottledCallback } from '@/hooks/useThrottledCallback';
@@ -13,7 +13,6 @@ interface UseCompositionHandlingProps {
   updateCaret: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   isComposingRef: React.MutableRefObject<boolean>;
-  skipNextSyncRef: React.MutableRefObject<boolean>;
   ignoreThrottledUpdateRef: React.MutableRefObject<boolean>;
   coordinator: IOSCompositionCoordinator;
   userOnCompositionStart?: (event: React.CompositionEvent<HTMLTextAreaElement>) => void;
@@ -28,7 +27,6 @@ export const useCompositionHandling = ({
   updateCaret,
   textareaRef,
   isComposingRef,
-  skipNextSyncRef,
   ignoreThrottledUpdateRef,
   coordinator,
   userOnCompositionStart,
@@ -37,6 +35,10 @@ export const useCompositionHandling = ({
 }: UseCompositionHandlingProps) => {
   const compositionFrameRef = useRef<number | null>(null);
   const compositionValueRef = useRef('');
+  // rAF polling の closure から最新の確定 manual を読むための鏡像 ref
+  // （composition 中は state が変わらないので dep に取る必要はない）
+  const manualTextRef = useRef(manualText);
+  manualTextRef.current = manualText;
   // Note: タイムアウトベースの強制終了は削除
   // Slate/ProseMirror/Lexical と同様、ブラウザを信頼し、
   // input イベントで reconciliation を行う方式に変更
@@ -60,12 +62,15 @@ export const useCompositionHandling = ({
     }
   }, []);
 
+  /**
+   * 変換中プレビュー（非 iOS）: 変更前 manual（= 編集前の canonical DOM）との DOM 差分で
+   * manual を復元して描画する。strip の列位置ヒューリスティックは、変換で文字数が変わると
+   * 残留した auto-break を手動改行と誤認する（文中変換で行がずれて見える）
+   */
   const pushCompositionDisplay = useCallback(
     (rawValue: string) => {
-      const manualOnly = stripAutoBreaksFromRendered(rawValue, GENKOUYOUSHI_GRID.cols);
-      const wrapped = wrapAndMap(manualOnly, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-      throttledGridUpdate(wrapped.renderedText);
-      return wrapped;
+      const { renderedText } = applyDomEdit(manualTextRef.current, rawValue, rawValue.length);
+      throttledGridUpdate(renderedText);
     },
     [throttledGridUpdate],
   );
@@ -207,7 +212,7 @@ export const useCompositionHandling = ({
 
       if (coordinator.ios()) {
         // iOS composition-safe mode: W4（同期 value 書込）を抑止。
-        // setManualText / skipNextSync / ignoreThrottled / debouncedCaretUpdate も行わず、
+        // setManualText / ignoreThrottled / debouncedCaretUpdate も行わず、
         // view push + 静穏（quiescence）後の reconcile に委譲する。
         // 空 compositionend（start なし・iOS 13.2+ quirk）でも安全。
         coordinator.onCompositionEnd(event.currentTarget);
@@ -215,7 +220,8 @@ export const useCompositionHandling = ({
         return;
       }
 
-      const currentValue = event.currentTarget.value;
+      const el = event.currentTarget;
+      const currentValue = el.value;
 
       debugLog('🎌 handleCompositionEnd processing:', {
         currentValue: currentValue.slice(0, 30),
@@ -224,41 +230,35 @@ export const useCompositionHandling = ({
         manualWasEmpty: manualText === '',
       });
 
-      // capManualForIdle: native maxLength 除去後の 54 セル/54 units 上限。
-      // composition 中は W5/W10 が early-return するため、IME 確定はこの W4 が
-      // 唯一の書き手 — ここで cap しないと desktop/Android IME の一括確定が
-      // 上限を素通りする（サーバーは 54 units 超を 400 で弾く）
-      const manualOnly = coordinator.capManualForIdle(
-        stripAutoBreaksFromRendered(currentValue, GENKOUYOUSHI_GRID.cols),
+      // W4 = desktop/Android の IME 確定の唯一の書き手（composition 中は W5/W10 が
+      // early-return する）。確定本文は変更前 manual との DOM 差分で復元する
+      // （54 セル/54 units の clamp 込み — サーバーは 54 units 超を 400 で弾く）
+      const result = applyDomEdit(
+        manualText,
+        currentValue,
+        el.selectionStart ?? currentValue.length,
       );
-      const wrapped = wrapAndMap(manualOnly, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
 
-      // Always update DOM and displayed text on composition end to handle IME + Backspace scenario
-      if (event.currentTarget && event.currentTarget.value !== wrapped.renderedText) {
-        event.currentTarget.value = wrapped.renderedText;
+      if (el.value !== result.renderedText) {
+        el.value = result.renderedText;
+        // value 書込で caret は末尾へ飛ぶため、確定位置へ戻す
+        el.setSelectionRange(result.renderedCaret, result.renderedCaret);
         debugLog('🔄 DOM value updated during composition end');
       }
 
       // Always update displayed text during composition end to ensure visual consistency
-      setDisplayedText(wrapped.renderedText);
-      debugLog('🖼️ Display text forced update:', {
-        from: 'composition display',
-        to: wrapped.renderedText.slice(0, 30),
-      });
+      setDisplayedText(result.renderedText);
 
-      // Update manual text if it has actually changed
-      if (manualOnly !== manualText) {
-        setManualText(manualOnly);
+      if (result.manual !== manualText) {
+        setManualText(result.manual);
 
-        skipNextSyncRef.current = true;
-
+        // throttle の trailing 呼出が stale なプレビューで displayedText を上書きしないよう
+        // 一定時間だけ無視する（useThrottledCallback に cancel が無いため）
         ignoreThrottledUpdateRef.current = true;
         setTimeout(() => {
           ignoreThrottledUpdateRef.current = false;
           debugLog('✅ Throttled update ignore flag cleared');
         }, GENKOUYOUSHI_PERFORMANCE.throttleDelay + 50);
-
-        debugLog('🚫 Skip flag set after IME composition end');
       } else {
         debugLog('🚫 No manual text change during composition end');
       }
@@ -266,9 +266,9 @@ export const useCompositionHandling = ({
       debouncedCaretUpdate();
 
       debugLog('🎌 handleCompositionEnd result:', {
-        newManualText: manualOnly.slice(0, 30),
-        newRenderedText: wrapped.renderedText.slice(0, 30),
-        domValue: event.currentTarget?.value.slice(0, 30),
+        newManualText: result.manual.slice(0, 30),
+        newRenderedText: result.renderedText.slice(0, 30),
+        domValue: el.value.slice(0, 30),
         compositionReset: !isComposingRef.current,
       });
 
@@ -283,7 +283,6 @@ export const useCompositionHandling = ({
       setManualText,
       manualText,
       setDisplayedText,
-      skipNextSyncRef,
       ignoreThrottledUpdateRef,
       isComposingRef,
     ],

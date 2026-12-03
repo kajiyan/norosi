@@ -1,9 +1,27 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useControl } from 'react-map-gl/maplibre';
+import { useControl, useMap } from 'react-map-gl/maplibre';
 import { MapboxOverlay } from '@deck.gl/mapbox';
-import type { IControl } from 'maplibre-gl';
+import type { IControl, Map as MaplibreMap } from 'maplibre-gl';
+
+/**
+ * An invisible style layer that marks where deck.gl draws in the MapLibre stack. In
+ * interleaved mode deck.gl moves every layer that has no `beforeId` to the very top on each
+ * update and each style change, over the map's own overlay layers such as the sight line.
+ * Every deck layer is placed before this anchor instead, so layers the map adds after it
+ * (the sight line) stay above the connection lines and circles.
+ */
+export const DECK_LAYERS_ANCHOR_ID = 'deck-layers-anchor';
+
+function ensureAnchor(map: MaplibreMap): void {
+  if (map.getLayer(DECK_LAYERS_ANCHOR_ID)) return;
+  try {
+    map.addLayer({ id: DECK_LAYERS_ANCHOR_ID, type: 'background', layout: { visibility: 'none' } });
+  } catch {
+    // The style is still loading; the next styledata event adds the anchor.
+  }
+}
 
 /**
  * DeckGL Overlay component that properly integrates with react-map-gl.
@@ -31,6 +49,21 @@ interface DeckGLOverlayProps {
 export function DeckGLOverlay({ layers, onOverlayReady }: DeckGLOverlayProps) {
   const onOverlayReadyRef = useRef(onOverlayReady);
   onOverlayReadyRef.current = onOverlayReady;
+  const { current: mapRef } = useMap();
+
+  // Keeps the anchor in the style. Declared before useControl: effects run in order, so this
+  // styledata listener is in place before the overlay adds its own with the control, and after
+  // a style swap the anchor is back before deck.gl re-adds its layers below it.
+  useEffect(() => {
+    const map = mapRef?.getMap();
+    if (!map) return;
+    const onStyleData = () => ensureAnchor(map);
+    map.on('styledata', onStyleData);
+    onStyleData();
+    return () => {
+      map.off('styledata', onStyleData);
+    };
+  }, [mapRef]);
 
   // Use react-map-gl's useControl hook for proper lifecycle management
   // MapboxOverlay implements IControl interface at runtime, but TypeScript
@@ -56,7 +89,9 @@ export function DeckGLOverlay({ layers, onOverlayReady }: DeckGLOverlayProps) {
     }
 
     try {
-      overlay.setProps({ layers });
+      overlay.setProps({
+        layers: layers.map((layer) => layer.clone({ beforeId: DECK_LAYERS_ANCHOR_ID })),
+      });
     } catch (error) {
       console.error('[DeckGLOverlay] Error updating layers:', error);
       // Fallback to empty layers on error

@@ -5,10 +5,4 @@
  */
 
 export { Skeleton } from './Skeleton';
-export { SkeletonGroup } from './SkeletonGroup';
-export type {
-  SkeletonProps,
-  SkeletonGroupProps,
-  SkeletonVariant,
-  SkeletonAnimation,
-} from './types';
+export type { SkeletonProps, SkeletonVariant, SkeletonAnimation } from './types';

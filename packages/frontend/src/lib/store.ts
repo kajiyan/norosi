@@ -1,6 +1,4 @@
 import { configureStore } from '@reduxjs/toolkit';
-import appReducer from './slices/appSlice';
-import elevationReducer from './slices/elevationSlice';
 import nftMapReducer from './slices/nftMapSlice';
 import nftMapCacheReducer from './slices/nftMapCacheSlice';
 import sensorReducer from './slices/sensorSlice';
@@ -12,8 +10,6 @@ import { weatherTriggerMiddleware } from './middleware/weatherTriggerMiddleware'
 
 export const store = configureStore({
   reducer: {
-    app: appReducer,
-    elevation: elevationReducer,
     nftMap: nftMapReducer,
     nftMapCache: nftMapCacheReducer,
     sensor: sensorReducer,

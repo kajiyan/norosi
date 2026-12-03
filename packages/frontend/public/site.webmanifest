@@ -2,7 +2,7 @@
   "name": "NOROSI",
   "short_name": "NOROSI",
   "description": "Location-Based NFT Network",
-  "start_url": "/",
+  "start_url": "/en",
   "display": "standalone",
   "background_color": "#0a0a0a",
   "theme_color": "#0a0a0a",

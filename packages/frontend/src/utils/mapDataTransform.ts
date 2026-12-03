@@ -1,10 +1,6 @@
 import type { Token, TokenReference, Signal } from '@/types/index';
 import { TOKEN_COLORS } from './tokenColors';
 
-// Re-export ProcessedToken from the canonical source for backward compatibility
-export type { ProcessedToken } from '@/types/mapTypes';
-
-// Import for internal use
 import type { ProcessedToken } from '@/types/mapTypes';
 
 /**
@@ -105,9 +101,11 @@ export function signalToProcessedToken(signal: Signal): ProcessedToken {
     elevation: '0',
     quadrant: signal.quadrant,
     colorIndex: '13',
-    treeId: '0',
+    // No tree of its own: '' never matches a real tree id (tree 0 is a real tree). The tree
+    // it belongs to is its root NFT's (rootId) — see utils/treeSelection.
+    treeId: '',
     generation: '0',
-    tree: { id: '0x00', treeId: '0', maxGeneration: '0', totalTokens: '0' },
+    tree: { id: '0x00', treeId: '', maxGeneration: '0', totalTokens: '0' },
     treeIndex: '0',
     h3r6: signal.h3r6,
     h3r8: signal.h3r8,
@@ -135,6 +133,9 @@ export function signalToProcessedToken(signal: Signal): ProcessedToken {
     numericTreeIndex: 0,
     createdAtTimestamp: signal.createdAt,
     firstReferenceAt: null,
+    // The chain's root, so a tree selection can tell which NFT the signal hangs off
+    rootId: signal.rootId,
+    rootType: signal.rootType,
   };
 }
 
@@ -143,13 +144,19 @@ export function filterTokensInViewport(
   bounds: [number, number, number, number], // [west, south, east, north]
 ): ProcessedToken[] {
   const [west, south, east, north] = bounds;
+  // MapLibre's bounds are unwrapped across the antimeridian (west 170 / east 188, or
+  // west -190 / east -170) while a token's longitude is in [-180, 180]: test its ±360°
+  // copies too.
+  const inLng = (lng: number) =>
+    (lng >= west && lng <= east) ||
+    (lng + 360 >= west && lng + 360 <= east) ||
+    (lng - 360 >= west && lng - 360 <= east);
 
   return tokens.filter(
     (token) =>
       token.numericLatitude >= south &&
       token.numericLatitude <= north &&
-      token.numericLongitude >= west &&
-      token.numericLongitude <= east,
+      inLng(token.numericLongitude),
   );
 }
 
@@ -292,6 +299,17 @@ export interface GradientSegment {
   treeId?: string;
 }
 
+type Rgba = [number, number, number, number];
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+const lerpColor = (c0: Rgba, c1: Rgba, t: number): Rgba => [
+  Math.round(lerp(c0[0], c1[0], t)),
+  Math.round(lerp(c0[1], c1[1], t)),
+  Math.round(lerp(c0[2], c1[2], t)),
+  Math.round(lerp(c0[3], c1[3], t)),
+];
+
 /**
  * Creates gradient segments for smooth color transitions along connection lines.
  * Splits each connection into multiple segments (default: 24) with interpolated colors.
@@ -315,19 +333,6 @@ export function createGradientSegments(
 ): GradientSegment[] {
   const gradientSegments: GradientSegment[] = [];
 
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-
-  const lerpColor = (
-    c0: [number, number, number, number],
-    c1: [number, number, number, number],
-    t: number,
-  ): [number, number, number, number] => [
-    Math.round(lerp(c0[0], c1[0], t)),
-    Math.round(lerp(c0[1], c1[1], t)),
-    Math.round(lerp(c0[2], c1[2], t)),
-    Math.round(lerp(c0[3], c1[3], t)),
-  ];
-
   for (const conn of connections) {
     const [x0, y0] = conn.source;
     const [x1, y1] = conn.target;
@@ -346,14 +351,41 @@ export function createGradientSegments(
   return gradientSegments;
 }
 
-export function calculateMarkerScale(latitude: number, zoom: number, targetMeters = 100): number {
-  const metersPerPixel = (latDeg: number, z: number) => {
-    const latRad = (latDeg * Math.PI) / 180;
-    return (156543.03392804097 * Math.cos(latRad)) / Math.pow(2, z);
-  };
+/** A temporary signal's link: the path's vertices and one color per vertex */
+export interface SignalPath {
+  path: [number, number][];
+  colors: Rgba[];
+}
 
-  const pixelsPerMeter = 1 / Math.max(1e-9, metersPerPixel(latitude, zoom));
-  return targetMeters * pixelsPerMeter;
+/**
+ * A temporary signal's link as one deck.gl PathLayer path: `steps + 1` vertices along the
+ * straight line (the same lng/lat interpolation as the NFT lines) and a color per vertex.
+ * PathLayer paints each vertex's color flat over the segment that starts there, so the
+ * colors are the segment midpoints of createGradientSegments; the last vertex only ends
+ * the path and repeats the color before it. The dashes themselves are drawn on the GPU
+ * (PathStyleExtension), so nothing here depends on the zoom.
+ */
+export function createSignalPaths(
+  connections: Array<{
+    source: [number, number];
+    target: [number, number];
+    colorFrom: Rgba;
+    colorTo: Rgba;
+  }>,
+  steps = 24,
+): SignalPath[] {
+  return connections.map((conn) => {
+    const path: [number, number][] = [];
+    const colors: Rgba[] = [];
+    for (let i = 0; i <= steps; i++) {
+      path.push([
+        lerp(conn.source[0], conn.target[0], i / steps),
+        lerp(conn.source[1], conn.target[1], i / steps),
+      ]);
+      colors.push(lerpColor(conn.colorFrom, conn.colorTo, (Math.min(i, steps - 1) + 0.5) / steps));
+    }
+    return { path, colors };
+  });
 }
 
 /**
@@ -402,11 +434,4 @@ export function limitTokensByPriority(
   });
 
   return sortedTokens.slice(0, maxMarkers);
-}
-
-export function validateTokenCoordinates(token: Token): boolean {
-  const lat = parseFloat(token.latitude);
-  const lng = parseFloat(token.longitude);
-
-  return !isNaN(lat) && !isNaN(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }

@@ -1,11 +1,4 @@
-import {
-  buildArPath,
-  buildMapPath,
-  consumeIosPermissionHandoff,
-  consumePendingViewModeChange,
-  setIosPermissionHandoff,
-  setPendingViewModeChange,
-} from '../arBoundary';
+import { buildArPath, buildMapPath } from '../arBoundary';
 
 // Since the ONNX removal (`onnx-skyseg-final` tag), /ar8 is the ONLY AR
 // route — buildArPath is engine-INDEPENDENT. AR_ENGINE still gates the
@@ -35,6 +28,12 @@ describe('arBoundary path builders', () => {
 
     it('buildMapPath: optional zoom suffix preserved', () => {
       expect(buildMapPath(['@35.6762,139.6503,16z'])).toBe('/@35.6762,139.6503,16z');
+    });
+
+    it('fractional zoom suffix preserved (written by the map on pinch zoom)', () => {
+      expect(buildArPath(['@35.6762,139.6503,14.37z'])).toBe(
+        `${AR_PREFIX}/@35.6762,139.6503,14.37z`,
+      );
     });
 
     it('buildArPath: optional zoom suffix preserved', () => {
@@ -146,62 +145,6 @@ describe('arBoundary path builders', () => {
     it('already-decoded coords still pass (idempotent)', () => {
       expect(buildMapPath(['@35.6762,139.6503'])).toBe('/@35.6762,139.6503');
     });
-  });
-});
-
-describe('iOS permission handoff', () => {
-  beforeEach(() => {
-    window.sessionStorage.clear();
-  });
-
-  it('setIosPermissionHandoff writes a flag that consume can read once', () => {
-    expect(consumeIosPermissionHandoff()).toBe(false);
-    setIosPermissionHandoff();
-    expect(consumeIosPermissionHandoff()).toBe(true);
-    // Second consume must return false — read-and-clear semantics.
-    expect(consumeIosPermissionHandoff()).toBe(false);
-  });
-
-  it('consume without prior set returns false', () => {
-    expect(consumeIosPermissionHandoff()).toBe(false);
-  });
-});
-
-describe('view_mode_changed handoff', () => {
-  const KEY = 'norosi.pendingViewModeChanged';
-
-  beforeEach(() => {
-    window.sessionStorage.clear();
-  });
-
-  it('persists a pending transition and replays it EXACTLY ONCE (read-and-clear)', () => {
-    expect(consumePendingViewModeChange()).toBeNull();
-    setPendingViewModeChange('map', 'ar');
-    expect(consumePendingViewModeChange()).toEqual({ from: 'map', to: 'ar' });
-    // Second consume must return null — guarantees the replay fires only once
-    // (also makes the React StrictMode double-mount safe).
-    expect(consumePendingViewModeChange()).toBeNull();
-  });
-
-  it('round-trips the ar→map direction', () => {
-    setPendingViewModeChange('ar', 'map');
-    expect(consumePendingViewModeChange()).toEqual({ from: 'ar', to: 'map' });
-  });
-
-  it('consume without prior set returns null', () => {
-    expect(consumePendingViewModeChange()).toBeNull();
-  });
-
-  it('ignores a malformed (non-JSON) payload and clears it', () => {
-    window.sessionStorage.setItem(KEY, 'not-json');
-    expect(consumePendingViewModeChange()).toBeNull();
-    expect(window.sessionStorage.getItem(KEY)).toBeNull();
-  });
-
-  it('ignores an invalid mode payload and clears it', () => {
-    window.sessionStorage.setItem(KEY, JSON.stringify({ from: 'map', to: 'space' }));
-    expect(consumePendingViewModeChange()).toBeNull();
-    expect(window.sessionStorage.getItem(KEY)).toBeNull();
   });
 });
 

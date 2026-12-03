@@ -5,8 +5,11 @@
  * selection → detail flow. The placement dispatches `setSelectedToken(entityId)` when a
  * Norosi is tapped (8frame cursor/raycaster → `click`); this overlay reads the SAME Redux
  * selection (`selectProcessedSelectedToken`) and renders the SAME `NFTDetailPanel`, closing
- * via `setSelectedToken(null)` — identical to ARView's wiring. It sits as an HTML sibling
- * above the `<a-scene>` canvas inside ARView8's container.
+ * via `setSelectedToken(null)` — identical to ARView's wiring. It renders inside ARView8's
+ * container, which sits ABOVE the engine's body-level `<a-scene>` host with
+ * pointer-events disabled by the route's <main> (taps must reach the canvas for the
+ * Norosi tap to work); the `contents` wrapper opts the panel back in by inheritance,
+ * while the panel's own hidden state (`pointer-events-none` + `inert`) still applies.
  */
 
 import { useEffect } from 'react';
@@ -29,5 +32,9 @@ export default function Ar8DetailOverlay() {
     [dispatch],
   );
 
-  return <NFTDetailPanel token={token} onClose={() => dispatch(setSelectedToken(null))} />;
+  return (
+    <div className="contents pointer-events-auto">
+      <NFTDetailPanel token={token} onClose={() => dispatch(setSelectedToken(null))} />
+    </div>
+  );
 }

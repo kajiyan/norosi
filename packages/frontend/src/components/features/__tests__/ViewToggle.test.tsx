@@ -2,59 +2,64 @@ import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Provider } from 'react-redux';
+import { NextIntlClientProvider } from 'next-intl';
+import { clientMessages } from '@/i18n/messages';
 import ViewToggle from '../ViewToggle';
 import { createTestStore } from '@/test-utils/createTestStore';
-import { setArPermissionDenied, setArPermissionGranted } from '@/lib/slices/sensorSlice';
+import { setArPermissionDenied, setLastMapViewport } from '@/lib/slices/sensorSlice';
+import { tracker } from '@/lib/analytics';
+import { AR_ENGINE } from '@/lib/navigation/arBoundary';
 
-// next/navigation mocks
+// next/navigation mocks. next-intl's createNavigation wraps these, so the real
+// locale prefixing (`/en/ar` vs the unprefixed Japanese `/ar`) runs on top of
+// the mocked router — the assertions below check the final, prefixed paths.
 let mockPathname = '/';
-let mockParams: { coords?: string[] } = {};
+/** The route under test: next-intl's usePathname (locale stripped by its wrapper) AND the
+ *  browser URL, which ViewToggle reads the position from. */
+const atPath = (p: string) => {
+  mockPathname = p;
+  window.history.replaceState(null, '', p);
+};
+const mockPush = jest.fn();
+const mockReplace = jest.fn();
 
 jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
-  useParams: () => mockParams,
+  useRouter: () => ({ push: mockPush, replace: mockReplace, prefetch: jest.fn() }),
 }));
-
-// arBoundary helper mock — verifies the cross-COI-boundary hard navigation
-// (window.location.assign) is invoked instead of soft router.push(), and
-// the iOS permission handoff is persisted across the reload.
-// See lib/navigation/arBoundary.ts for the underlying rationale.
-const mockHardNavigate = jest.fn();
-const mockSetIosPermissionHandoff = jest.fn();
-jest.mock('@/lib/navigation/arBoundary', () => {
-  const actual = jest.requireActual('@/lib/navigation/arBoundary');
-  return {
-    ...actual,
-    hardNavigate: (path: string) => mockHardNavigate(path),
-    setIosPermissionHandoff: () => mockSetIosPermissionHandoff(),
-  };
-});
 
 /**
  * Issue #54 — iOS で AR↔Map 切替時に native motion permission を preflight する。
- * Issue #80 — AR は独立 route (`/ar`) に分離され、ViewToggle は hard navigation で
- *             COOP/COEP の異なるルート境界をまたぐ (soft nav だと crossOriginIsolated が
- *             更新されないため、PR-γ で観測された WASM single-thread fallback が継続する)。
+ * Issue #386 — Map ⇄ AR はクライアント遷移（router.push）。全ルートのヘッダが同一に
+ *              なったので、COOP/CSP 境界のためのフルロードは不要になった。
  */
 // Since the ONNX removal (`onnx-skyseg-final` tag) there is a single AR route
 // (renamed back to /ar after the migration), so the Map→AR target is
-// engine-independent.
-const AR_PREFIX = '/ar';
+// engine-independent. These tests run in English, whose pages live under /en.
+const EN = '/en';
+const AR_PREFIX = `${EN}/ar`;
+
+const viewModeChanged = (from: 'map' | 'ar', to: 'map' | 'ar') => ({
+  from_mode: from,
+  to_mode: to,
+  ar_engine: AR_ENGINE,
+});
 
 describe('ViewToggle', () => {
   let originalDOE: typeof window.DeviceOrientationEvent | undefined;
+  let trackSpy: jest.SpyInstance;
 
   beforeEach(() => {
     originalDOE = (window as unknown as { DeviceOrientationEvent?: typeof DeviceOrientationEvent })
       .DeviceOrientationEvent;
-    mockHardNavigate.mockClear();
-    mockSetIosPermissionHandoff.mockClear();
-    window.sessionStorage.clear();
-    mockPathname = '/';
-    mockParams = {};
+    mockPush.mockClear();
+    mockReplace.mockClear();
+    trackSpy = jest.spyOn(tracker, 'track').mockImplementation(() => {});
+    atPath(EN);
   });
 
   afterEach(() => {
+    trackSpy.mockRestore();
     if (originalDOE) {
       (
         window as unknown as { DeviceOrientationEvent: typeof DeviceOrientationEvent }
@@ -84,18 +89,20 @@ describe('ViewToggle', () => {
     ).DeviceOrientationEvent = stub;
   }
 
-  function renderWithStore() {
+  function renderWithStore(locale: 'en' | 'ja' = 'en') {
     const store = createTestStore();
     const dispatchSpy = jest.spyOn(store, 'dispatch');
     const utils = render(
-      <Provider store={store}>
-        <ViewToggle />
-      </Provider>,
+      <NextIntlClientProvider locale={locale} messages={clientMessages(locale)}>
+        <Provider store={store}>
+          <ViewToggle />
+        </Provider>
+      </NextIntlClientProvider>,
     );
     return { ...utils, store, dispatchSpy };
   }
 
-  it('iOS + granted: dispatches setArPermissionDenied(false), setArPermissionGranted(true), persists handoff, and hard-navigates to /ar', async () => {
+  it('iOS + granted: dispatches setArPermissionDenied(false) and navigates to /ar', async () => {
     const requestPermission = jest.fn().mockResolvedValue('granted');
     setupIOSStub(requestPermission);
 
@@ -104,14 +111,11 @@ describe('ViewToggle', () => {
 
     await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
     expect(dispatchSpy).toHaveBeenCalledWith(setArPermissionDenied(false));
-    // Hand off the grant so DeviceOrientationControls can skip its click wait
-    expect(dispatchSpy).toHaveBeenCalledWith(setArPermissionGranted(true));
-    // Persist the grant across the upcoming hard reload (Codex P2 on PR #98)
-    expect(mockSetIosPermissionHandoff).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(mockHardNavigate).toHaveBeenCalledWith(AR_PREFIX));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(AR_PREFIX));
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('iOS + denied: dispatches setArPermissionDenied(true), setArPermissionGranted(false), does NOT persist handoff or navigate', async () => {
+  it('iOS + denied: dispatches setArPermissionDenied(true), does NOT navigate or track', async () => {
     const requestPermission = jest.fn().mockResolvedValue('denied');
     setupIOSStub(requestPermission);
 
@@ -120,13 +124,11 @@ describe('ViewToggle', () => {
 
     await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
     expect(dispatchSpy).toHaveBeenCalledWith(setArPermissionDenied(true));
-    // Symmetric reset so a previously-granted session is cleared
-    expect(dispatchSpy).toHaveBeenCalledWith(setArPermissionGranted(false));
-    expect(mockSetIosPermissionHandoff).not.toHaveBeenCalled();
-    expect(mockHardNavigate).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(trackSpy).not.toHaveBeenCalled();
   });
 
-  it('iOS + thrown error: dispatches setArPermissionDenied(true) and setArPermissionGranted(false), does NOT navigate', async () => {
+  it('iOS + thrown error: dispatches setArPermissionDenied(true), does NOT navigate', async () => {
     const requestPermission = jest.fn().mockRejectedValue(new Error('boom'));
     setupIOSStub(requestPermission);
 
@@ -134,85 +136,136 @@ describe('ViewToggle', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
 
     await waitFor(() => expect(dispatchSpy).toHaveBeenCalledWith(setArPermissionDenied(true)));
-    expect(dispatchSpy).toHaveBeenCalledWith(setArPermissionGranted(false));
-    expect(mockHardNavigate).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(trackSpy).not.toHaveBeenCalled();
   });
 
-  it('non-iOS (requestPermission missing): hard-navigates to /ar immediately without permission dispatches or handoff', async () => {
+  it('non-iOS (requestPermission missing): navigates to /ar immediately without permission dispatches', async () => {
     setupNonIOSStub();
 
     const { dispatchSpy } = renderWithStore();
     await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
 
-    await waitFor(() => expect(mockHardNavigate).toHaveBeenCalledWith(AR_PREFIX));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(AR_PREFIX));
     expect(dispatchSpy).not.toHaveBeenCalledWith(setArPermissionDenied(true));
     expect(dispatchSpy).not.toHaveBeenCalledWith(setArPermissionDenied(false));
-    // Non-iOS path has no DeviceOrientation gesture to hand off
-    expect(mockSetIosPermissionHandoff).not.toHaveBeenCalled();
   });
 
-  it('AR route -> Map: hard-navigates to / without permission preflight', async () => {
+  it('AR route -> Map: navigates to / without permission preflight', async () => {
     const requestPermission = jest.fn();
     setupIOSStub(requestPermission);
-    mockPathname = '/ar';
+    atPath(AR_PREFIX);
 
     renderWithStore();
     await userEvent.click(screen.getByRole('button', { name: 'Switch to Map view' }));
 
     expect(requestPermission).not.toHaveBeenCalled();
-    await waitFor(() => expect(mockHardNavigate).toHaveBeenCalledWith('/'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(EN));
   });
 
-  it('preserves coords segment: / + @lat,lon → hard-navigate to /ar/@lat,lon', async () => {
+  it('preserves coords segment: / + @lat,lon → /ar/@lat,lon', async () => {
     setupNonIOSStub();
-    mockParams = { coords: ['@35.6762,139.6503'] };
+    atPath(`${EN}/@35.6762,139.6503`);
+
+    renderWithStore();
+    await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
+
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`${AR_PREFIX}/@35.6762,139.6503`));
+  });
+
+  // The map rewrites its URL on every pan outside Next's router (useMapNavigation), so
+  // the toggle reads the position from window.location, not usePathname/useParams.
+  it('carries the coords the map last wrote into the URL (fractional zoom)', async () => {
+    setupNonIOSStub();
+    atPath(`${EN}/@34.6937,135.5023,13.25z`);
 
     renderWithStore();
     await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
 
     await waitFor(() =>
-      expect(mockHardNavigate).toHaveBeenCalledWith(`${AR_PREFIX}/@35.6762,139.6503`),
+      expect(mockPush).toHaveBeenCalledWith(`${AR_PREFIX}/@34.6937,135.5023,13.25z`),
     );
   });
 
-  it('preserves coords segment: /ar/@lat,lon → hard-navigate to /@lat,lon', async () => {
+  // While an NFT is selected the map's URL is `/?select=<tokenId>` with no position.
+  it('selected NFT, map moved: carries the last saved viewport into AR', async () => {
     setupNonIOSStub();
-    mockPathname = '/ar/@35.6762,139.6503';
-    mockParams = { coords: ['@35.6762,139.6503'] };
+    window.history.replaceState(null, '', '/en?select=356812000139767100');
+    const { store } = renderWithStore();
+    store.dispatch(setLastMapViewport({ latitude: 35.7, longitude: 139.8, zoom: 14.37 }));
+    await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
+    await waitFor(() =>
+      expect(mockPush).toHaveBeenCalledWith(`${AR_PREFIX}/@35.700000,139.800000,14.37z`),
+    );
+  });
+
+  // The map seeds the saved viewport at mount from the URL (useMapNavigation); with none
+  // saved there is nothing to carry.
+  it('selected NFT, no saved viewport: nothing to carry, plain /ar', async () => {
+    setupNonIOSStub();
+    window.history.replaceState(null, '', '/en?select=356812000139767100');
+    renderWithStore();
+    await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(AR_PREFIX));
+  });
+
+  it('preserves coords segment: /ar/@lat,lon → /@lat,lon', async () => {
+    setupNonIOSStub();
+    atPath(`${AR_PREFIX}/@35.6762,139.6503`);
 
     renderWithStore();
     await userEvent.click(screen.getByRole('button', { name: 'Switch to Map view' }));
 
-    await waitFor(() => expect(mockHardNavigate).toHaveBeenCalledWith('/@35.6762,139.6503'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`${EN}/@35.6762,139.6503`));
   });
 
-  // Analytics: the toggle hard-navigates, so view_mode_changed cannot be fired
-  // inline (it would race the page teardown). Instead it persists a pending
-  // transition that the destination page replays on mount. These assert the
-  // pending payload is written before the hard navigation, in both directions.
-  it('Map→AR: persists pending view_mode_changed (map→ar) before hard-navigation', async () => {
+  // Analytics: the switch is a client-side navigation, so view_mode_changed is
+  // fired inline, exactly once, BEFORE the navigation (no sessionStorage replay).
+  it('Map→AR: tracks view_mode_changed (map→ar) once, before router.push', async () => {
     setupNonIOSStub();
 
     renderWithStore();
     await userEvent.click(screen.getByRole('button', { name: 'Switch to AR view' }));
 
-    await waitFor(() => expect(mockHardNavigate).toHaveBeenCalledWith(AR_PREFIX));
-    expect(window.sessionStorage.getItem('norosi.pendingViewModeChanged')).toBe(
-      JSON.stringify({ from: 'map', to: 'ar' }),
-    );
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(AR_PREFIX));
+    expect(trackSpy).toHaveBeenCalledTimes(1);
+    expect(trackSpy).toHaveBeenCalledWith('view_mode_changed', viewModeChanged('map', 'ar'));
+    expect(trackSpy.mock.invocationCallOrder[0]).toBeLessThan(mockPush.mock.invocationCallOrder[0]);
   });
 
-  it('AR→Map: persists pending view_mode_changed (ar→map) before hard-navigation', async () => {
+  it('AR→Map: tracks view_mode_changed (ar→map) once, before router.push', async () => {
     const requestPermission = jest.fn();
     setupIOSStub(requestPermission);
-    mockPathname = '/ar';
+    atPath(AR_PREFIX);
 
     renderWithStore();
     await userEvent.click(screen.getByRole('button', { name: 'Switch to Map view' }));
 
-    await waitFor(() => expect(mockHardNavigate).toHaveBeenCalledWith('/'));
-    expect(window.sessionStorage.getItem('norosi.pendingViewModeChanged')).toBe(
-      JSON.stringify({ from: 'ar', to: 'map' }),
-    );
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(EN));
+    expect(trackSpy).toHaveBeenCalledTimes(1);
+    expect(trackSpy).toHaveBeenCalledWith('view_mode_changed', viewModeChanged('ar', 'map'));
+    expect(trackSpy.mock.invocationCallOrder[0]).toBeLessThan(mockPush.mock.invocationCallOrder[0]);
+  });
+
+  describe('Japanese (the default, unprefixed)', () => {
+    it('/ar is recognized as AR and returns to the Japanese map, coords kept', async () => {
+      setupNonIOSStub();
+      atPath('/ar/@35.6,139.7,16z');
+
+      renderWithStore('ja');
+      await userEvent.click(screen.getByRole('button', { name: '地図に切り替える' }));
+
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/@35.6,139.7,16z'));
+    });
+
+    it('/ goes to the Japanese AR route', async () => {
+      setupNonIOSStub();
+      atPath('/');
+
+      renderWithStore('ja');
+      await userEvent.click(screen.getByRole('button', { name: 'ARに切り替える' }));
+
+      await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/ar'));
+    });
   });
 });

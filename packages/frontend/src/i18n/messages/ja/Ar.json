@@ -1,0 +1,18 @@
+{
+  "engine": {
+    "loading": "ARを起動中……",
+    "error": {
+      "assets": "ARに必要なデータを読み込めませんでした。通信状況を確認して、ページを再読み込みしてください。",
+      "init": "ARの起動が完了しませんでした。ページを再読み込みして、もう一度お試しください。"
+    }
+  },
+  "toast": {
+    "contextLost": "ARの表示が不安定になったため、地図に切り替えました。"
+  },
+  "landing": {
+    "promptPrefix": "続けるには、QRコードを読み取るか",
+    "promptSuffix": "を開いてください",
+    "vrPromptPrefix": "または",
+    "mediaAlt": "プレビュー"
+  }
+}

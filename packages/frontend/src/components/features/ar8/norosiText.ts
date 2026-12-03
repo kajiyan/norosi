@@ -57,7 +57,7 @@ const DEFAULT_WORLD_WIDTH_REF = 3; // Norosi default smoke width
 // than the GPU max texture, which Safari resizes synchronously (main-thread jank / OOM).
 const TEXTURE_CAP_PX = 4096;
 const FONT_FAMILY =
-  "'Hiragino Kaku Gothic ProN', 'ヒラギノ角ゴ ProN W3', 'Meiryo', 'メイリオ', 'sans-serif'";
+  "'Hiragino Kaku Gothic ProN', 'ヒラギノ角ゴ ProN W3', 'Meiryo', 'メイリオ', 'Noto Sans CJK JP', sans-serif";
 
 type ThreeNS = typeof import('three');
 type AframeGlobal = {

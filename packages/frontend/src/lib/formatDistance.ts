@@ -35,12 +35,3 @@ export function metersToKm(meters: string): number {
   if (isNaN(m) || m <= 0) return 0;
   return Math.floor(m / 100) / 10;
 }
-
-/**
- * Format pre-converted km value to string
- * @param km - Distance in kilometers
- * @returns Formatted distance string like "1.2km"
- */
-export function formatKm(km: number): string {
-  return `${km.toFixed(1)}km`;
-}

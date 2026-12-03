@@ -98,8 +98,8 @@ function getOgClient(): ReturnType<typeof createPublicClient> {
   }
 
   // RPC: same source as /api/signature. SST injects RPC_URL per stage
-  // (polygon-mainnet in prod, polygon-amoy in staging). Fall back to viem's
-  // default public RPC only for local dev where RPC_URL is unset.
+  // (polygon-mainnet in prod, polygon-amoy in staging). Fall back to the chain's
+  // keyless public RPC (PUBLIC_RPC_URLS) only for local dev where RPC_URL is unset.
   const rpcUrl = process.env.RPC_URL;
   if (!rpcUrl) {
     console.warn('RPC_URL not set — OG image generation will use a public RPC (rate-limited)');

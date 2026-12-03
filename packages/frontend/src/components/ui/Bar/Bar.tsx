@@ -1,143 +1,59 @@
 'use client';
 
-/* eslint-disable react-refresh/only-export-components */
-
-import React, { useState } from 'react';
-import { cva } from 'class-variance-authority';
+import { useTranslations } from 'next-intl';
+import React from 'react';
 import { cn } from '@/lib/cn';
-import { HomeIcon, PlusIcon, UserIcon } from '@/components/ui/Icons';
-import { BarItem } from './BarItem';
-import type { BarProps, BarTab } from './types';
-import { ICON_SIZE } from './constants';
+import type { BarProps } from './types';
 
 /**
- * Bar container variant styles using CVA
+ * Bottom navigation bar — a floating pill (Figma "Bar-Small", 362×44) with an inner dashed
+ * outline 5px inside the 1px border. The Figma frame builds that outline from per-slot
+ * spacers + dashed boxes; one `before:` pseudo-element draws the same line here, and the
+ * center slot's circle button paints over it.
  *
- * Architecture:
- * - Fixed positioning at bottom of viewport
- * - Safe area support for iOS devices
- * - 2px top border (Stone/600)
- * - White background
- */
-export const barContainerVariants = cva(
-  'fixed bottom-0 left-0 right-0 z-50 ' +
-    'bg-white border-t-2 border-stone-600 ' +
-    'pb-[env(safe-area-inset-bottom,0px)]',
-  {
-    variants: {},
-    defaultVariants: {},
-  },
-);
-
-/**
- * Bar content container variant styles
- * Handles the actual navigation items layout with safe area padding
- */
-export const barContentVariants = cva(
-  'flex items-stretch ' +
-    'pl-[env(safe-area-inset-left,0px)] ' +
-    'pr-[env(safe-area-inset-right,0px)]',
-  {
-    variants: {},
-    defaultVariants: {},
-  },
-);
-
-/**
- * Bottom Navigation Bar Component
- *
- * Refactored 2025 version with CVA + Tailwind CSS following Button component pattern.
- *
- * Features:
- * - **CVA Pattern**: Class Variance Authority for type-safe variants
- * - **Tailwind CSS**: Utility-first styling for maintainability
- * - **Safe Area Support**: Automatically adjusts for iPhone home indicator and notch
- * - **Component Composition**: Modular BarItem sub-components
- * - **Performance**: React.memo optimization
- * - **Type Safety**: Full TypeScript support with strict types
- * - **Accessibility**: Proper ARIA labels and keyboard navigation
- *
- * Improvements from Previous Version:
- * - Replaced inline CSSProperties with Tailwind classes
- * - Replaced BAR_STYLES object with CVA variants
- * - More readable and maintainable code
- * - Better alignment with project patterns (Button component)
+ * The outer <nav> spans the viewport but ignores pointer events, so taps around the pill
+ * reach the map underneath. Pages reserve its footprint via `getLayoutPadding()` /
+ * `getBarClearance()` (constants/layout.ts).
  *
  * @example
  * ```tsx
- * import { Bar, type BarTab } from './components/Bar';
- *
- * function App() {
- *   const [activeTab, setActiveTab] = useState<BarTab>('home');
- *
- *   return (
- *     <div>
- *       <Bar activeTab={activeTab} onTabChange={setActiveTab} />
- *     </div>
- *   );
- * }
+ * <Bar>
+ *   <BarItem icon={<HomeIcon />} label="Home" isActive asChild>
+ *     <Link href="/" />
+ *   </BarItem>
+ *   <BarCenterButton onChain={false} label="Light" onClick={openMint} />
+ *   <BarItem icon={<UserIcon />} label="Connect wallet" onClick={connect} />
+ * </Bar>
  * ```
  */
-export const Bar: React.FC<BarProps> = React.memo(
-  ({ activeTab: controlledActiveTab, onTabChange, className, style, children }) => {
-    const [internalActiveTab, setInternalActiveTab] = useState<BarTab>('home');
-
-    // Use controlled or uncontrolled state
-    const activeTab = controlledActiveTab ?? internalActiveTab;
-
-    const handleTabChange = (tab: BarTab) => {
-      if (onTabChange) {
-        onTabChange(tab);
-      } else {
-        setInternalActiveTab(tab);
-      }
-    };
-
-    // Render custom children if provided, otherwise render default tabs
-    const content = children ?? (
-      <>
-        <BarItem
-          icon={<HomeIcon size={ICON_SIZE} />}
-          isActive={activeTab === 'home'}
-          onClick={() => handleTabChange('home')}
-          label="Home"
-          showLeftBorder={false}
-          isFirst={true}
-        />
-
-        <BarItem
-          icon={<PlusIcon size={ICON_SIZE} />}
-          isActive={activeTab === 'add'}
-          onClick={() => handleTabChange('add')}
-          label="Add"
-          showLeftBorder={true}
-        />
-
-        <BarItem
-          icon={<UserIcon size={ICON_SIZE} />}
-          isActive={activeTab === 'user'}
-          onClick={() => handleTabChange('user')}
-          label="User"
-          showLeftBorder={true}
-          isLast={true}
-        />
-      </>
-    );
-
-    return (
-      <nav
-        className={cn(barContainerVariants(), className)}
-        style={style}
-        role="navigation"
-        aria-label="Main navigation"
+export const Bar: React.FC<BarProps> = React.memo(({ className, style, children }) => {
+  const t = useTranslations('Shell.bar');
+  return (
+    <nav
+      className={cn(
+        'pointer-events-none fixed inset-x-0 z-50 flex justify-center',
+        'bottom-[calc(var(--bar-safe-bottom)+16px)]',
+        'pl-[calc(env(safe-area-inset-left,0px)+20px)] pr-[calc(env(safe-area-inset-right,0px)+20px)]',
+        className,
+      )}
+      style={style}
+      aria-label={t('navigation')}
+      // Layout code finds the Bar by this attribute, not by its translated label.
+      data-main-bar=""
+    >
+      <div
+        className={cn(
+          'pointer-events-auto relative flex h-11 w-full max-w-[362px] items-center',
+          'rounded-full border border-stone-600 bg-white',
+          "before:pointer-events-none before:absolute before:inset-[4px] before:rounded-full before:border before:border-dashed before:border-stone-600 before:content-['']",
+        )}
+        role="group"
+        aria-label={t('tabs')}
       >
-        {/* Content container with safe area support */}
-        <div className={cn(barContentVariants())} role="group" aria-label="Navigation tabs">
-          {content}
-        </div>
-      </nav>
-    );
-  },
-);
+        {children}
+      </div>
+    </nav>
+  );
+});
 
 Bar.displayName = 'Bar';

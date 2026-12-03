@@ -1,3 +1,4 @@
+import { useTranslations } from 'next-intl';
 import React from 'react';
 import { Button } from '@/components/ui/Button';
 
@@ -121,13 +122,14 @@ export interface ConnectWalletButtonProps
  * ```
  */
 export const ConnectWalletButton: React.FC<ConnectWalletButtonProps> = ({
-  text = 'Connect Wallet',
+  text,
   isLoading = false,
   ...props
 }) => {
+  const t = useTranslations('Shell.header');
   return (
     <Button size="sm" variant="default" isLoading={isLoading} {...props}>
-      {text}
+      {text ?? t('connectWallet')}
     </Button>
   );
 };

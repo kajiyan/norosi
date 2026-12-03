@@ -1,16 +1,14 @@
 /**
- * Phase 5b — port the PRODUCTION Norosi yaw-only billboard into the 8th Wall A-Frame
- * sky scene. /ar's Norosi billboards toward the camera every frame (Norosi.tsx
- * useFrame): `yaw = atan2(camX − worldX, camZ − worldZ); group.rotation.set(0, yaw, 0)`
- * — yaw-only (no pitch) so the tall smoke column never flips. The smoke plane faces +Z,
- * so this turn keeps its face toward the user from ANY bearing.
+ * Yaw-only billboard for the AR smoke: every frame the Norosi entity turns to face the
+ * camera, `yaw = atan2(camX − worldX, camZ − worldZ)`, with no pitch so the tall smoke
+ * column never flips. The smoke plane faces +Z, so this turn keeps its face toward the
+ * user from ANY bearing. (Ported in Phase 5b from the former R3F /ar Norosi, whose
+ * billboard has since been removed — this is the only one now.)
  *
- * Adaptation (engine-forced, result identical to /ar): the Norosi entity lives inside
- * the north-aligned geo-wrapper (norosiPlacement), which is rotated per frame. /ar's
- * `group.rotation.set(0, yaw, 0)` assumes an unrotated parent; here we instead set the
- * entity's WORLD yaw to face the camera via world matrices and convert back to a LOCAL
- * quaternion, so the wrapper's rotation is cancelled out and the smoke faces the camera
- * in world space exactly as in /ar.
+ * The Norosi entity lives inside the north-aligned geo-wrapper (norosiPlacement), which
+ * is rotated per frame, so a plain local `rotation.set(0, yaw, 0)` would be off by the
+ * wrapper's turn. Instead this sets the entity's WORLD yaw via world matrices and
+ * converts back to a LOCAL quaternion, cancelling the wrapper's rotation.
  *
  * Like norosiSmoke/norosiText, all THREE objects are built with `AFRAME.THREE` (8frame's
  * three), NOT the app's `three`, to dodge the dual-three trap.
@@ -56,7 +54,7 @@ export function registerNorosiBillboardComponent(): void {
       const obj = this.el.object3D;
       obj.getWorldPosition(this._pos);
       cam.getWorldPosition(this._cam);
-      // Production yaw-only billboard (Norosi.tsx): face the camera, no pitch.
+      // Yaw-only: face the camera, no pitch.
       const yaw = Math.atan2(this._cam.x - this._pos.x, this._cam.z - this._pos.z);
       this._e.set(0, yaw, 0);
       this._q.setFromEuler(this._e);

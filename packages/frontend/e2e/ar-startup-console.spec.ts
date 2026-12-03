@@ -1,15 +1,15 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * Phase 1 startup smoke for the experimental `/ar8` 8th Wall Sky Effects PoC.
+ * Startup smoke for the 8th Wall AR route `/ar` (it lived at `/ar8` during the migration).
  *
  * Asserts the isolated route mounts with no uncaught exceptions and no fatal
  * console errors. With the default engine flag (`NEXT_PUBLIC_AR_ENGINE` unset or
  * not `8thwall`), `ARView8` renders its placeholder and performs NO engine fetch,
  * so this exercises: the route + layout, the `dynamic(ssr: false)` boundary, the
- * `ARView8` placeholder path, and the route-scoped Report-Only CSP — without
+ * `ARView8` placeholder path, and the (route-independent) CSP — without
  * booting the (now vendored) 8th Wall engine. The engine-boot path is build-time
- * gated by the flag; on-device Gate 1 covers it. It does NOT touch `/ar` (ONNX).
+ * gated by the flag; on-device Gate 1 covers it.
  *
  * Gated to the `chromium` project: fake camera args live only there (see
  * playwright.config.ts and ar-startup-console.spec.ts). Without the gate this
@@ -38,7 +38,7 @@ test.describe('AR route startup (8th Wall)', () => {
     });
 
     const res = await page.goto('/ar', { waitUntil: 'domcontentloaded' });
-    expect(res, 'failed to load /ar8').not.toBeNull();
+    expect(res, 'failed to load /ar').not.toBeNull();
     expect(res!.status()).toBeLessThan(400);
 
     // Let the dynamic(ssr:false) chunk mount and the ARView8 effect run.

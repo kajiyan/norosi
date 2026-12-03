@@ -8,14 +8,6 @@
 import type { NorosiEventMap } from './types';
 import { pushToDataLayer } from './gtm';
 import {
-  initParticipant,
-  getParticipantId,
-  getExperimentCondition,
-  getExperimentOrder,
-  isResearchMode,
-} from './participant';
-import { normalizeCondition } from '@/lib/experiment/readCondition';
-import {
   PRODUCTION_ANALYTICS_ORIGIN,
   isProductionAnalyticsHost,
   sanitizeProductionRoute,
@@ -120,26 +112,12 @@ function track<K extends keyof NorosiEventMap>(eventName: K, params: NorosiEvent
   // the production branch below reads window.location).
   if (typeof window === 'undefined') return;
 
-  // Build the enriched payload FIRST — the existing enrichment must run
-  // unchanged for every non-production host (Issue #156 PR-B).
+  // Build the payload FIRST — every non-production host pushes it unchanged
+  // (Issue #156 PR-B).
   const enrichedParams: Record<string, unknown> = {
     event: eventName,
     ...params,
   };
-
-  // Auto-enrich with research participant data
-  if (isResearchMode()) {
-    const pid = getParticipantId();
-    if (pid) enrichedParams.participant_id = pid;
-    // Normalize to 'A' | 'B' | 'C'; invalid/missing → 'C' to mirror the UI's effective
-    // condition (deriveFlags treats null as C). Keeps GA4 / BigQuery condition grouping
-    // clean — e.g. `?cond=a` and a missing `cond` both map to what the participant
-    // actually experienced, instead of leaking `a` / nothing into the dataset.
-    enrichedParams.experiment_condition = normalizeCondition(getExperimentCondition()) ?? 'C';
-    // Counterbalance slot (number → GA4 int_value, matching the analysis join key).
-    const order = getExperimentOrder();
-    if (order !== null) enrichedParams.order_position = order;
-  }
 
   if (isDev) {
     // eslint-disable-next-line no-console
@@ -225,16 +203,7 @@ function trackThrottled<K extends keyof NorosiEventMap>(
   track(eventName, params);
 }
 
-/**
- * Initialize the analytics tracker.
- * Call once on app mount (client-side).
- */
-function initialize(): void {
-  initParticipant();
-}
-
 export const tracker = {
   track,
   trackThrottled,
-  initialize,
 } as const;

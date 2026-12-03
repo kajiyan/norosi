@@ -1,22 +1,14 @@
-import { latLngToCell, gridDisk, cellToBoundary } from 'h3-js';
-import {
-  calculateH3Indices,
-  calculateH3IndicesWithNeighbors,
-  verifyH3Values,
-  H3MismatchError,
-  getH3CellBoundary,
-} from '../h3';
+import { latLngToCell, gridDisk } from 'h3-js';
+import { calculateH3Indices, calculateH3IndicesWithNeighbors } from '../h3';
 
 // Mock h3-js
 jest.mock('h3-js', () => ({
   latLngToCell: jest.fn(),
   gridDisk: jest.fn(),
-  cellToBoundary: jest.fn(),
 }));
 
 const mockLatLngToCell = latLngToCell as jest.MockedFunction<typeof latLngToCell>;
 const mockGridDisk = gridDisk as jest.MockedFunction<typeof gridDisk>;
-const mockCellToBoundary = cellToBoundary as jest.MockedFunction<typeof cellToBoundary>;
 
 describe('H3 Utilities', () => {
   beforeEach(() => {
@@ -92,145 +84,6 @@ describe('H3 Utilities', () => {
     });
   });
 
-  describe('verifyH3Values', () => {
-    it('should return true when H3 values match exactly', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      expect(verifyH3Values(clientValues, serverValues)).toBe(true);
-    });
-
-    it('should return false when h3r6 values differ', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06667', // Different h3r6
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      expect(verifyH3Values(clientValues, serverValues)).toBe(false);
-    });
-
-    it('should return false when h3r8 values differ', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08889', // Different h3r8
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      expect(verifyH3Values(clientValues, serverValues)).toBe(false);
-    });
-
-    it('should return false when h3r10 values differ', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaab', // Different h3r10
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      expect(verifyH3Values(clientValues, serverValues)).toBe(false);
-    });
-
-    it('should return false when h3r12 values differ', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccd', // Different h3r12
-      };
-
-      expect(verifyH3Values(clientValues, serverValues)).toBe(false);
-    });
-
-    it('should return false when multiple values differ', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06667',
-        h3r8: '8c2a100c9b08889',
-        h3r10: '8c2a100c9b0aaab',
-        h3r12: '8c2a100c9b0cccd',
-      };
-
-      expect(verifyH3Values(clientValues, serverValues)).toBe(false);
-    });
-  });
-
-  describe('H3MismatchError', () => {
-    it('should create error with proper message and name', () => {
-      const clientValues = {
-        h3r6: '8c2a100c9b06666',
-        h3r8: '8c2a100c9b08888',
-        h3r10: '8c2a100c9b0aaaa',
-        h3r12: '8c2a100c9b0cccc',
-      };
-
-      const serverValues = {
-        h3r6: '8c2a100c9b06667',
-        h3r8: '8c2a100c9b08889',
-        h3r10: '8c2a100c9b0aaab',
-        h3r12: '8c2a100c9b0cccd',
-      };
-
-      const error = new H3MismatchError(clientValues, serverValues);
-
-      expect(error.name).toBe('H3MismatchError');
-      expect(error.message).toContain('H3 mismatch at resolution(s):');
-      expect(error.message).toContain('r6');
-      expect(error.message).toContain('r8');
-      expect(error.message).toContain('r10');
-      expect(error.message).toContain('r12');
-      expect(error instanceof Error).toBe(true);
-      expect(error instanceof H3MismatchError).toBe(true);
-    });
-  });
-
   describe('calculateH3IndicesWithNeighbors', () => {
     beforeEach(() => {
       // Mock gridDisk to return center + neighbors
@@ -302,35 +155,6 @@ describe('H3 Utilities', () => {
       expect(result.h3r8Neighbors).toEqual([]);
       expect(result.h3r10Neighbors).toEqual([]);
       expect(result.h3r12Neighbors).toEqual([]);
-    });
-  });
-
-  describe('getH3CellBoundary', () => {
-    beforeEach(() => {
-      mockCellToBoundary.mockReturnValue([
-        [35.658, 139.745],
-        [35.6585, 139.745],
-        [35.6588, 139.7455],
-        [35.6585, 139.746],
-        [35.658, 139.746],
-        [35.6577, 139.7455],
-      ]);
-    });
-
-    it('should get H3 cell boundary coordinates', () => {
-      const h3Index = '8c2a100c9b0cccc';
-      const result = getH3CellBoundary(h3Index);
-
-      expect(mockCellToBoundary).toHaveBeenCalledWith('0x8c2a100c9b0cccc');
-      expect(result).toHaveLength(6); // H3 cells are hexagons
-      expect(result[0]).toEqual([35.658, 139.745]);
-    });
-
-    it('should add 0x prefix to h3 index for h3-js function', () => {
-      const h3Index = 'abc123';
-      getH3CellBoundary(h3Index);
-
-      expect(mockCellToBoundary).toHaveBeenCalledWith('0xabc123');
     });
   });
 });

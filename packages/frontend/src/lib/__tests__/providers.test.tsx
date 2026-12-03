@@ -1,10 +1,10 @@
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { WagmiProvider } from 'wagmi';
+import { NextIntlClientProvider } from 'next-intl';
+import { clientMessages } from '@/i18n/messages';
 import { Providers } from '../providers';
 
 // wagmi is globally mocked via moduleNameMapper → src/__mocks__/wagmi.ts
-// (WagmiProvider is a jest.fn there, so we can assert the props it receives.)
 
 // Mock @tanstack/react-query
 jest.mock('@tanstack/react-query', () => ({
@@ -12,9 +12,12 @@ jest.mock('@tanstack/react-query', () => ({
   QueryClientProvider: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 
-// Mock @rainbow-me/rainbowkit
+// Mock @rainbow-me/rainbowkit (records its props)
+const mockRainbowKitProvider = jest.fn(({ children }: { children: React.ReactNode }) => (
+  <div>{children}</div>
+));
 jest.mock('@rainbow-me/rainbowkit', () => ({
-  RainbowKitProvider: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  RainbowKitProvider: (props: { children: React.ReactNode }) => mockRainbowKitProvider(props),
 }));
 
 // Mock react-redux
@@ -57,44 +60,21 @@ describe('プロバイダー', () => {
     // Check that the component renders without errors
     expect(container.firstChild).toBeInTheDocument();
   });
-});
 
-// Issue #171: the regression was a wrong `reconnectOnMount` prop on WagmiProvider.
-// Guard the exact wiring: A (staging) → false; normal / C → true (jsdom host = localhost).
-describe('reconnectOnMount wiring (#171)', () => {
-  const mockWagmiProvider = WagmiProvider as unknown as jest.Mock;
-  const original = window.location.href;
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    localStorage.clear();
-    window.history.replaceState({}, '', '/');
-  });
-  afterEach(() => {
-    window.history.replaceState({}, '', original);
-  });
-
-  const renderProviders = () =>
+  it.each([
+    ['ja', 'ja-JP'],
+    ['en', 'en-US'],
+  ] as const)('RainbowKit にアプリの言語 %s を %s として渡す', (locale, rainbowKitLocale) => {
     render(
-      <Providers>
-        <div />
-      </Providers>,
+      <NextIntlClientProvider locale={locale} messages={clientMessages(locale)}>
+        <Providers>
+          <div />
+        </Providers>
+      </NextIntlClientProvider>,
     );
 
-  it('passes reconnectOnMount=true by default (normal app keeps native reconnect)', () => {
-    renderProviders();
-    expect(mockWagmiProvider.mock.calls[0][0].reconnectOnMount).toBe(true);
-  });
-
-  it('passes reconnectOnMount=false for ?cond=A (condition A stays unconnected)', () => {
-    window.history.replaceState({}, '', '/?cond=A');
-    renderProviders();
-    expect(mockWagmiProvider.mock.calls[0][0].reconnectOnMount).toBe(false);
-  });
-
-  it('passes reconnectOnMount=true for ?cond=C', () => {
-    window.history.replaceState({}, '', '/?cond=C');
-    renderProviders();
-    expect(mockWagmiProvider.mock.calls[0][0].reconnectOnMount).toBe(true);
+    expect(mockRainbowKitProvider).toHaveBeenLastCalledWith(
+      expect.objectContaining({ locale: rainbowKitLocale }),
+    );
   });
 });

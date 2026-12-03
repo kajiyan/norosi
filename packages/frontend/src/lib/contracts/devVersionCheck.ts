@@ -6,10 +6,6 @@ const EXPECTED_DOMAIN_VERSION = '3';
 
 let checked = false;
 
-export function __resetForTests(): void {
-  checked = false;
-}
-
 export async function checkContractVersionOnce(publicClient: PublicClient): Promise<void> {
   if (checked || process.env.NODE_ENV === 'production') return;
   checked = true;

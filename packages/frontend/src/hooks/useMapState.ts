@@ -11,10 +11,22 @@ export function useMapState(
   const [currentBounds, setCurrentBounds] = useState<[number, number, number, number] | null>(null);
   const [mapError, setMapError] = useState<Error | null>(null);
 
+  // Zoom and bounds come from move events; read them from the map itself too, so a map
+  // that opens right at its position (a `/@…` URL, a restored viewport) without moving
+  // starts with them (layer visibility, viewport filtering).
+  const syncFromMap = useCallback(() => {
+    const map = mapRef.current?.getMap();
+    if (!map) return;
+    setCurrentZoom(map.getZoom());
+    const bounds = map.getBounds();
+    setCurrentBounds([bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()]);
+  }, [mapRef]);
+
   const handleMapLoad = useCallback(() => {
     setMapError(null);
+    syncFromMap();
     onViewportChange();
-  }, [onViewportChange]);
+  }, [onViewportChange, syncFromMap]);
 
   const handleMapError = useCallback((error: MapErrorEvent) => {
     console.error('Map error:', error);

@@ -59,6 +59,7 @@ describe('weatherCodes', () => {
       [82, 8],
       [95, 9],
       [96, 10],
+      [97, 10],
       [99, 10],
       [71, 11],
       [73, 11],
@@ -68,8 +69,8 @@ describe('weatherCodes', () => {
       [86, 11],
     ];
 
-    it('covers the full official Open-Meteo set (28 codes)', () => {
-      expect(OFFICIAL).toHaveLength(28);
+    it('covers the full official Open-Meteo set (29 codes, incl. 97 added to the docs in 2026-09)', () => {
+      expect(OFFICIAL).toHaveLength(29);
     });
 
     it.each(OFFICIAL)('maps WMO %i -> condition %i', (wmo, expected) => {
@@ -80,7 +81,7 @@ describe('weatherCodes', () => {
       for (const [, expected] of OFFICIAL) expect(expected).toBeLessThanOrEqual(12);
     });
 
-    it.each([7, 100, 4, 44, 60])('maps a valid-but-unmapped WMO %i -> 2 (Cloudy)', (wmo) => {
+    it.each([7, 100, 4, 44, 60])('maps a valid-but-unmapped WMO %i -> 2 (Partly Cloudy)', (wmo) => {
       expect(mapWmoToConditionId(toWmoCode(wmo))).toBe(2);
     });
   });

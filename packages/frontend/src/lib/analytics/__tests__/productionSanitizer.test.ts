@@ -28,6 +28,7 @@ describe('sanitizeProductionRoute — fixed templates, fail-closed', () => {
     ['/', '/', 'Map'],
     ['/@35.681236,139.767125', '/', 'Map'],
     ['/@35.681236,139.767125,16z', '/', 'Map'], // zoom suffix
+    ['/@35.6812,139.7671,14.37z', '/', 'Map'], // fractional zoom (map URL sync)
     ['/@-35.68,-139.76', '/', 'Map'], // negative coordinates
     ['/%4035.681236,139.767125', '/', 'Map'], // percent-encoded @
     ['/ar', '/ar', 'AR'],
@@ -39,6 +40,13 @@ describe('sanitizeProductionRoute — fixed templates, fail-closed', () => {
     [`/item/polygon/${ADDR}/35678900001396789`, '/item/:chain/:contract/:token', 'Item'],
     [`/history/polygon/${ADDR}/tree_1`, '/history/:chain/:contract/:tree', 'History'],
     ['/collection/', '/collection', 'Collection'], // trailing slash normalized
+    // Locale-prefixed URLs keep the prefix so reports can split by language.
+    ['/ja', '/ja', 'Map'],
+    ['/en/', '/en', 'Map'],
+    ['/ja/@35.68,139.76,16z', '/ja', 'Map'],
+    ['/ja/ar/@35.68,139.76', '/ja/ar', 'AR'],
+    ['/en/privacy', '/en/privacy', 'Privacy Policy'],
+    [`/ja/item/polygon/${ADDR}/123`, '/ja/item/:chain/:contract/:token', 'Item'],
   ])('%s → %s (%s)', (input, pagePath, pageTitle) => {
     expect(sanitizeProductionRoute(input)).toEqual({ pagePath, pageTitle });
   });
@@ -52,6 +60,8 @@ describe('sanitizeProductionRoute — fixed templates, fail-closed', () => {
     [`/item/polygon/short/123`], // contract fails validation
     ['/history/polygon/0xzz/tree'],
     ['/%E0%A4%A'], // undecodable percent-encoding
+    ['/ja/unknown-route'], // a locale prefix does not rescue an unknown route
+    ['/jax'], // not a locale segment
     ['relative-not-rooted'],
     [''],
   ])('fail-closed: %s → /other', (input) => {
@@ -78,6 +88,9 @@ describe('sanitizeReferrer', () => {
     expect(sanitizeReferrer(`https://www.norosi.xyz/item/polygon/${ADDR}/123?x=1#y`)).toBe(
       `${PRODUCTION_ANALYTICS_ORIGIN}/item/:chain/:contract/:token`,
     );
+    expect(sanitizeReferrer('https://norosi.xyz/ja/@35.68,139.76')).toBe(
+      `${PRODUCTION_ANALYTICS_ORIGIN}/ja`,
+    );
   });
 
   it('external referrer → origin only (path/query/hash dropped)', () => {
@@ -98,6 +111,10 @@ describe('value normalization (fixed enums; unknown → other)', () => {
     expect(normalizeErrorType('TIMEOUT')).toBe('TIMEOUT');
     expect(normalizeErrorType('AUTH_REQUIRED')).toBe('AUTH_REQUIRED');
     expect(normalizeErrorType('AUTH_UNAVAILABLE')).toBe('AUTH_UNAVAILABLE');
+    expect(normalizeErrorType('WALLET_RESPONSE_LOST')).toBe('WALLET_RESPONSE_LOST');
+    expect(normalizeErrorType('SIGNATURE_MALFORMED')).toBe('SIGNATURE_MALFORMED');
+    expect(normalizeErrorType('TREE_FULL')).toBe('TREE_FULL');
+    expect(normalizeErrorType('CONTRACT_PAUSED')).toBe('CONTRACT_PAUSED');
     expect(normalizeErrorType('Some raw Error: message with 0xabc and https://url')).toBe('other');
     expect(normalizeErrorType(undefined)).toBe('other');
   });

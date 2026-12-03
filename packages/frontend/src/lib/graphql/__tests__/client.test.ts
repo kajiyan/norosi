@@ -1,4 +1,4 @@
-import { apolloClient, handleSubgraphError } from '../client';
+import { apolloClient } from '../client';
 import { ApolloClient } from '@apollo/client';
 
 // Mock environment variables
@@ -104,67 +104,6 @@ describe('Apollo Client Configuration', () => {
       expect(defaultOptions.query).toBeDefined();
       expect(defaultOptions.query!.fetchPolicy).toBe('cache-first');
       expect(defaultOptions.query!.errorPolicy).toBe('all');
-    });
-  });
-
-  describe('handleSubgraphError', () => {
-    it('should handle network errors', () => {
-      const networkError = {
-        networkError: new Error('Network failed'),
-      };
-
-      const result = handleSubgraphError(networkError);
-      expect(result).toBe(
-        'Network error: Unable to reach the subgraph. Please check your connection.',
-      );
-    });
-
-    it('should handle GraphQL errors', () => {
-      const graphQLError = {
-        graphQLErrors: [{ message: 'Field not found' }, { message: 'Invalid query' }],
-      };
-
-      const result = handleSubgraphError(graphQLError);
-      expect(result).toBe('GraphQL error: Field not found, Invalid query');
-    });
-
-    it('should handle single GraphQL error', () => {
-      const graphQLError = {
-        graphQLErrors: [{ message: 'Syntax error' }],
-      };
-
-      const result = handleSubgraphError(graphQLError);
-      expect(result).toBe('GraphQL error: Syntax error');
-    });
-
-    it('should handle unknown errors', () => {
-      const unknownError = {
-        message: 'Something went wrong',
-      };
-
-      const result = handleSubgraphError(unknownError);
-      expect(result).toBe('An unexpected error occurred while querying the subgraph.');
-    });
-
-    it('should handle null/undefined errors', () => {
-      expect(handleSubgraphError(null)).toBe(
-        'An unexpected error occurred while querying the subgraph.',
-      );
-      expect(handleSubgraphError(undefined)).toBe(
-        'An unexpected error occurred while querying the subgraph.',
-      );
-    });
-
-    it('should prioritize network errors over GraphQL errors', () => {
-      const mixedError = {
-        networkError: new Error('Network failed'),
-        graphQLErrors: [{ message: 'GraphQL error' }],
-      };
-
-      const result = handleSubgraphError(mixedError);
-      expect(result).toBe(
-        'Network error: Unable to reach the subgraph. Please check your connection.',
-      );
     });
   });
 

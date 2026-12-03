@@ -2,10 +2,12 @@ export const MAP_CONFIG = {
   STYLES: {
     POSITRON: 'https://tiles.openfreemap.org/styles/positron',
     DARK: 'https://tiles.openfreemap.org/styles/dark',
-    DEFAULT_ZOOM: 15,
+    DEFAULT_ZOOM: 16,
     JAPAN_OVERVIEW_ZOOM: 5, // モバイル想定の overview ズーム (本州中心、沖縄・南西諸島は画面外になり得る)
-    MIN_ZOOM: 1,
-    MAX_ZOOM: 18,
+    // The map's zoom range, given to <Map> AND accepted from `/@lat,lng,zoomz` URLs, so
+    // every position the map writes into the URL opens again (MapLibre's defaults).
+    MIN_ZOOM: 0,
+    MAX_ZOOM: 22,
   },
 
   LOCATIONS: {
@@ -41,8 +43,6 @@ export const MAP_CONFIG = {
   },
 } as const;
 
-export type MapConfigType = typeof MAP_CONFIG;
-
 // Tokyo fallback used only when H3 decoding of a cached hotspot fails
 export const INITIAL_VIEW_STATE = {
   longitude: MAP_CONFIG.LOCATIONS.TOKYO.longitude,
@@ -57,7 +57,7 @@ export const JAPAN_OVERVIEW_VIEW_STATE = {
   zoom: MAP_CONFIG.STYLES.JAPAN_OVERVIEW_ZOOM,
 } as const;
 
-// Error messages
+// Error messages (English, for state and logs; MapError renders Map.mapError.loadFailed)
 export const MAP_ERROR_MESSAGES = {
   LOAD_FAILED: 'Failed to load the map',
   NETWORK_ERROR: 'A network error occurred',

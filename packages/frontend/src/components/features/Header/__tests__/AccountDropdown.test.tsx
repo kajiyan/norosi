@@ -36,7 +36,7 @@ describe('AccountDropdown — Privacy link (#156)', () => {
     await user.click(screen.getByRole('button', { name: 'Account menu' }));
 
     const link = await screen.findByRole('menuitem', { name: 'Privacy' });
-    expect(link).toHaveAttribute('href', '/privacy');
+    expect(link).toHaveAttribute('href', '/en/privacy');
   });
 
   it('メニューには Disconnect も並ぶ（Privacy リンクが既存項目を壊さない）', async () => {

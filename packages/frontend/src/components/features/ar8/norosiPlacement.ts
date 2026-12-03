@@ -146,7 +146,13 @@ export function attachNorosiPlacement(scene: HTMLElement, skyLayer: Element): No
     norosi.setAttribute('norosi-billboard', '');
     norosi.dataset.entityId = nft.entityId; // resolved on tap by the manual raycast (onTap)
     const smoke = document.createElement('a-entity');
-    setComponent(smoke, 'norosi-smoke', { topColor, bottomColor, width: 10, height });
+    setComponent(smoke, 'norosi-smoke', {
+      topColor,
+      bottomColor,
+      width: 10,
+      height,
+      seed: nft.tokenId,
+    });
     norosi.appendChild(smoke);
     const text = document.createElement('a-entity');
     // TextMarquee sizes off the smoke dims; keep smokeWidth/smokeHeight in sync.
@@ -229,8 +235,8 @@ export function attachNorosiPlacement(scene: HTMLElement, skyLayer: Element): No
 
   const onGeoSuccess = (p: GeolocationPosition) => applyFix(p, false);
   // PERMISSION_DENIED (code 1) is unrecoverable — flag the denial and request
-  // the Map view (the /ar8 page's route-level fallback effect performs the
-  // actual hardReplace → buildMapPath).
+  // the Map view (the /ar page's route-level fallback effect performs the
+  // actual `router.replace` → buildMapPath).
   const onGeoPermissionDenied = () => {
     console.log('[VIEW_SWITCH] GPS permission denied → fallback to MapView');
     store.dispatch(setArPermissionDenied(true));
@@ -327,9 +333,9 @@ export function attachNorosiPlacement(scene: HTMLElement, skyLayer: Element): No
   // placed Norosi — the faithful analog of /ar's `useTapSelection` (8th Wall owns the
   // camera + render loop, so A-Frame's cursor can't drive selection, and its raycaster's
   // 1000-unit `far` would miss the km-scale distances real NFTs sit at; THREE's default
-  // far=Infinity applies here). Only hits on the invisible 0.85w×0.95h HITBOX plane
-  // (norosi-smoke's second mesh) count — /ar raycasts exclusively against that same
-  // hitbox (Norosi.tsx), never the sway-padded visual meshes. A hit dispatches the SAME
+  // far=Infinity applies here). Only hits on the invisible HITBOX plane (the drawn ribbon
+  // width × 0.95h, norosi-smoke's second mesh) count, never the padded visual mesh or the
+  // text. A hit dispatches the SAME
   // `setSelectedToken(entityId)` as /ar; a tap that misses every hitbox CLOSES the panel
   // (ARView wires useTapSelection's onMiss to the detail-panel close; with no placed
   // entities /ar returns before onMiss, so the empty case stays a no-op here too).

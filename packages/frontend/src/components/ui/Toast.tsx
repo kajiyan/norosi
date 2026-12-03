@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 
 interface Toast {
@@ -58,6 +59,7 @@ const ToastContainer: React.FC<{
   toasts: Toast[];
   onRemove: (id: string) => void;
 }> = ({ toasts, onRemove }) => {
+  const t = useTranslations('Shell.toast');
   if (toasts.length === 0) return null;
 
   return (
@@ -68,7 +70,7 @@ const ToastContainer: React.FC<{
     // (416–639px viewports, e.g. landscape phones).
     <div
       className="fixed top-[max(env(safe-area-inset-top,0px),1rem)] right-[max(env(safe-area-inset-right,0px),1rem)] left-[max(env(safe-area-inset-left,0px),1rem)] sm:left-auto z-toast space-y-2"
-      aria-label="Notifications"
+      aria-label={t('region')}
     >
       {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onRemove={() => onRemove(toast.id)} />
@@ -81,6 +83,8 @@ const ToastItem: React.FC<{
   toast: Toast;
   onRemove: () => void;
 }> = ({ toast, onRemove }) => {
+  const t = useTranslations('Shell.toast');
+  const tCommon = useTranslations('Common');
   const [isVisible, setIsVisible] = useState(false);
   // SSR-safe lazy initialization: Check on first render if window exists
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(() => {
@@ -109,12 +113,12 @@ const ToastItem: React.FC<{
     setTimeout(onRemove, 150); // Allow exit animation
   };
 
-  // Subtle left border accent based on type
+  // The 8px band on the left edge carries the type; the frame and the 2px rule stay stone.
   const typeStyles = {
-    success: 'border-l-2 border-l-stone-600',
-    error: 'border-l-2 border-l-red-500',
-    warning: 'border-l-2 border-l-amber-500',
-    info: 'border-l-2 border-l-stone-400',
+    success: 'border-l-stone-600',
+    error: 'border-l-red-500',
+    warning: 'border-l-amber-500',
+    info: 'border-l-stone-400',
   };
 
   // Error toasts use role="alert" with assertive for immediate announcement
@@ -135,36 +139,34 @@ const ToastItem: React.FC<{
             : `transform transition-all duration-300 ease-in-out
              ${isVisible ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'}`
         }
-        max-w-sm w-full ml-auto bg-white rounded-2xl pointer-events-auto
-        shadow-[0px_9px_7px_0px_rgba(0,0,0,0.1)]
-        border border-stone-200
-        overflow-hidden
+        max-w-sm w-full ml-auto bg-white pointer-events-auto
+        border border-l-8 border-stone-600 pl-0.5 pr-[23px]
         ${typeStyles[toast.type]}
       `}
     >
-      <div className="p-4">
-        {/* items-start keeps the close button top-aligned when long recovery
-            guidance wraps to multiple lines */}
-        <div className="flex items-start justify-between">
-          <p className="text-sm font-medium text-stone-900">
-            <span className="sr-only">{toast.type}: </span>
-            {toast.message}
-          </p>
-          <button
-            className="ml-4 shrink-0 text-stone-400 hover:text-stone-600 transition-colors focus:outline-none focus:ring-2 focus:ring-stone-400 focus:ring-offset-2 rounded"
-            onClick={handleClose}
-            aria-label="Close notification"
-          >
-            <span className="sr-only">Close</span>
-            <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <path
-                fillRule="evenodd"
-                d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
-                clipRule="evenodd"
-              />
-            </svg>
-          </button>
-        </div>
+      {/* Figma "Toast": a square paper card whose left edge is an 8px band, a 2px gap and a
+          2px rule. The rule runs the card's full height however many lines the message takes;
+          items-start + mt-0.5 centres the close button on the first line (Figma centres it on
+          the single line) and keeps it there when the message wraps. */}
+      <div className="flex items-start gap-4 border-l-2 border-stone-600 py-[15px] pl-4">
+        <p className="min-w-0 flex-1 break-words text-pretty text-sm font-medium text-stone-900">
+          <span className="sr-only">{t('type', { type: toast.type })}</span>
+          {toast.message}
+        </p>
+        <button
+          className="mt-0.5 shrink-0 text-stone-400 hover:text-stone-600 transition-colors focus:outline-none focus:ring-2 focus:ring-stone-400 focus:ring-offset-2 rounded"
+          onClick={handleClose}
+          aria-label={t('close')}
+        >
+          <span className="sr-only">{tCommon('close')}</span>
+          <svg className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path
+              fillRule="evenodd"
+              d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z"
+              clipRule="evenodd"
+            />
+          </svg>
+        </button>
       </div>
     </div>
   );

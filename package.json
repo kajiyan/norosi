@@ -10,10 +10,7 @@
     "typecheck": "pnpm -r typecheck",
     "contracts:compile": "pnpm --filter @geo-nft/contracts compile",
     "contracts:test": "pnpm --filter @geo-nft/contracts test",
-    "contracts:deploy": "pnpm --filter @geo-nft/contracts deploy",
-    "types:build": "pnpm --filter @norosi/types build",
-    "types:generate": "pnpm --filter @norosi/types generate",
-    "types:typecheck": "pnpm --filter @norosi/types typecheck",
+    "contracts:deploy": "pnpm --filter @geo-nft/contracts run deploy",
     "frontend:dev": "pnpm --filter @geo-nft/frontend dev",
     "frontend:build": "pnpm --filter @geo-nft/frontend build",
     "frontend:start": "pnpm --filter @geo-nft/frontend start",
@@ -28,12 +25,9 @@
     "smoke:production:test": "pnpm --filter @geo-nft/frontend smoke:production:test",
     "lint": "pnpm -r lint",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,sol}\"",
-    "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md,sol}\"",
-    "vibe": "bash .vibe/quickstart.sh",
-    "vibe:start": "npx vibe-kanban"
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md,sol}\""
   },
   "devDependencies": {
-    "@types/node": "^20.10.5",
     "prettier": "^3.1.1",
     "prettier-plugin-solidity": "^1.3.1",
     "typescript": "^6.0.3"

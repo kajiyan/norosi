@@ -1,4 +1,4 @@
-import { latLngToCell, gridDisk, cellToBoundary } from 'h3-js';
+import { latLngToCell, gridDisk } from 'h3-js';
 
 /**
  * H3値を計算するインターface
@@ -42,77 +42,6 @@ export function calculateH3Indices(latitude: number, longitude: number): H3Value
     .toLowerCase();
 
   return { h3r6, h3r8, h3r10, h3r12 };
-}
-
-/**
- * 2つのH3値セットが一致するかチェックする
- * @param clientValues クライアント側で計算されたH3値
- * @param serverValues サーバー側から受け取ったH3値
- * @returns 一致する場合はtrue
- */
-export function verifyH3Values(clientValues: H3Values, serverValues: H3Values): boolean {
-  return (
-    clientValues.h3r6 === serverValues.h3r6 &&
-    clientValues.h3r8 === serverValues.h3r8 &&
-    clientValues.h3r10 === serverValues.h3r10 &&
-    clientValues.h3r12 === serverValues.h3r12
-  );
-}
-
-/**
- * H3 resolution levels used for geospatial indexing.
- */
-export type H3Resolution = 'r6' | 'r8' | 'r10' | 'r12';
-
-/**
- * H3値の不一致エラー
- *
- * Provides detailed information about which H3 resolutions failed
- * verification between client and server values.
- */
-export class H3MismatchError extends Error {
-  /** List of resolutions that didn't match */
-  readonly mismatchedResolutions: H3Resolution[];
-
-  /** Client-computed H3 values */
-  readonly clientValues: H3Values;
-
-  /** Server-returned H3 values */
-  readonly serverValues: H3Values;
-
-  constructor(clientValues: H3Values, serverValues: H3Values) {
-    // Identify which resolutions mismatched
-    const mismatched: H3Resolution[] = [];
-    if (clientValues.h3r6 !== serverValues.h3r6) mismatched.push('r6');
-    if (clientValues.h3r8 !== serverValues.h3r8) mismatched.push('r8');
-    if (clientValues.h3r10 !== serverValues.h3r10) mismatched.push('r10');
-    if (clientValues.h3r12 !== serverValues.h3r12) mismatched.push('r12');
-
-    const resolutionList = mismatched.length > 0 ? mismatched.join(', ') : 'unknown';
-    super(`H3 mismatch at resolution(s): ${resolutionList}`);
-
-    this.name = 'H3MismatchError';
-    this.mismatchedResolutions = mismatched;
-    this.clientValues = clientValues;
-    this.serverValues = serverValues;
-
-    // Maintains proper stack trace
-    if (Error.captureStackTrace) {
-      Error.captureStackTrace(this, H3MismatchError);
-    }
-  }
-
-  /**
-   * Get detailed mismatch information for debugging.
-   */
-  get details(): string {
-    const details: string[] = [];
-    for (const res of this.mismatchedResolutions) {
-      const key = `h3${res}` as keyof H3Values;
-      details.push(`${res}: client=${this.clientValues[key]}, server=${this.serverValues[key]}`);
-    }
-    return details.join('; ');
-  }
 }
 
 /**
@@ -174,15 +103,4 @@ export function calculateH3IndicesWithNeighbors(
   }
 
   return result;
-}
-
-/**
- * H3セルの境界座標を取得する
- * @param h3Index H3インデックス（0xプレフィックスなし）
- * @returns 境界座標の配列 [[lat, lng], ...]
- */
-export function getH3CellBoundary(h3Index: string): number[][] {
-  // Add 0x prefix for h3-js function
-  const h3WithPrefix = '0x' + h3Index;
-  return cellToBoundary(h3WithPrefix);
 }

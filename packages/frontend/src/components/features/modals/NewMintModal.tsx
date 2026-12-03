@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useSelector } from 'react-redux';
+import { useTranslations } from 'next-intl';
 import { useAccount } from 'wagmi';
 import { useAppDispatch } from '@/lib/hooks';
 import { useMintingLogic, useSiweAuth } from '@/hooks';
@@ -19,7 +20,6 @@ import {
 import { insertMintedTokenForSession, selectSessionCutoffStatus } from '@/lib/slices/nftMapSlice';
 import { isCutoffEnabled } from '@/lib/session/cutoffConfig';
 import { insertSignal } from '@/lib/slices/signalSlice';
-import { setMintAnimationActive } from '@/lib/slices/appSlice';
 import { MintDialogContent } from '@/components/features/MintDialogContent';
 import { RelayMintDialogContent } from '@/components/features/RelayMintDialogContent';
 import type { GenkouyoushiHandle } from '@/components/features/Genkouyoushi';
@@ -31,7 +31,12 @@ import { calculateH3Indices, tokenIdToGraphBytesHex } from '@/utils';
 import type { Signal, Token } from '@/types';
 import type { ProcessedToken } from '@/types/mapTypes';
 import { tracker } from '@/lib/analytics';
-import { parseClientFailure, type RetryableHttpClientFailure } from '@/lib/api/retryIssue';
+import {
+  parseClientFailure,
+  type ClientFailureIncident,
+  RetryableHttpClientFailure,
+} from '@/lib/api/retryIssue';
+import { isSignalId, mintsOnChain } from '@/utils/signalId';
 
 interface NewMintModalProps {
   isOpen: boolean;
@@ -40,16 +45,6 @@ interface NewMintModalProps {
   selectedToken?: ProcessedToken | null;
   /** Whether the selected parent token is within observable range */
   isParentInRange?: boolean;
-  /**
-   * Experiment #169 (condition A): force a temporary (Light) post even when the wallet
-   * is briefly connected (covers the disconnect-effect delay). Defaults to false.
-   */
-  forceTemporaryPost?: boolean;
-  /**
-   * Experiment #169 (conditions A/B): ignore the selected parent so no chain reference
-   * is recorded (basic mint / standalone Light). Defaults to false.
-   */
-  ignoreParent?: boolean;
 }
 
 /**
@@ -71,7 +66,7 @@ interface PendingMint {
   token: Token;
   /** Original hash returned by the wallet; binds this payload to one receipt lifecycle. */
   submittedHash: `0x${string}`;
-  /** 送信開始時の committed 世代 — 成功ダイアログ表示可否の照合に使う */
+  /** 送信開始時の uiEpochRef — 成功・失敗ダイアログ表示可否の照合に使う（範囲・モード・親の変化では進まない） */
   uiEpoch: number;
   /** 送信時の座標・地図で確定済みの成功アニメーションデータ */
   animationData: MintAnimationData;
@@ -104,20 +99,35 @@ type SignalPostOutcome =
       retryIssue: RetryableHttpClientFailure | null;
     };
 
+/**
+ * POST /api/signals error `code`s with their own copy (Errors.signals.<code>, list in
+ * docs/i18n.md). Any other code, or none, gets the generic message.
+ */
+const SIGNAL_ERROR_CODES = [
+  'EMPTY_MESSAGE',
+  'PARENT_TOO_FAR',
+  'PARENT_NOT_FOUND',
+  'IDEMPOTENCY_RESULT_GONE',
+  'INTERNAL_ERROR',
+] as const;
+const isSignalErrorCode = (code: unknown): code is (typeof SIGNAL_ERROR_CODES)[number] =>
+  (SIGNAL_ERROR_CODES as readonly unknown[]).includes(code);
+
 const SIGNAL_POST_TIMEOUT_MS = 15_000;
 const SIGNAL_POST_MAX_RETRY_AFTER_SECONDS = 3_600;
 const SIGNAL_POST_FALLBACK_RETRY_AFTER_SECONDS = 60;
-const SIGNAL_POST_RATE_LIMIT_MESSAGE =
-  'Light posting is temporarily unavailable. Retry manually after the waiting period.';
 
 export default function NewMintModal({
   isOpen,
   onClose,
   selectedToken,
   isParentInRange = false,
-  forceTemporaryPost = false,
-  ignoreParent = false,
 }: NewMintModalProps) {
+  // Error copy is translated where it is set: it only lives in this component's state
+  // (never Redux, analytics or logs) and is rendered by MintErrorDialog.
+  const t = useTranslations('Mint.error');
+  const tErrors = useTranslations('Errors');
+
   // Dialog visibility states - only one should be true at a time
   const [showMintDialog, setShowMintDialog] = useState(false);
   const [showSuccessDialog, setShowSuccessDialog] = useState(false);
@@ -132,6 +142,10 @@ export default function NewMintModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Exact status/signature 429/503 metadata for one manual mint recovery.
   const [mintRetryIssue, setMintRetryIssue] = useState<RetryableHttpClientFailure | null>(null);
+  // PR1B-2b: incident/support ID for the CURRENT error dialog. Every dialog-open
+  // site sets it (null when no HTTP incident applies), so a stale ID can never
+  // outlive the failure it belongs to; close sites need no clearing.
+  const [mintIncident, setMintIncident] = useState<ClientFailureIncident | null>(null);
   // UI projection only. The pending attempt ref remains the retry authority;
   // keeping the issue in state guarantees a newer 429/503 is rendered even
   // when React batches a very fast isSubmitting=true→false transition.
@@ -156,13 +170,25 @@ export default function NewMintModal({
   const submitEpochRef = useRef(0);
   const pendingSignalPostRef = useRef<PendingSignalPostAttempt | null>(null);
   // Separate from submitEpochRef: a wallet chain change invalidates a PRE-broadcast
-  // on-chain submit (checked only in isStale), but must NOT advance submitEpochRef
-  // — that ref (via pendingMint.uiEpoch) also gates the POST-broadcast success
-  // dialog, and a chain change after the tx is sent does not change its outcome.
+  // on-chain submit (checked only in isStale), but must NOT advance uiEpochRef, which
+  // gates the POST-broadcast dialogs — a chain change after the tx is sent does not
+  // change its outcome.
   const chainEpochRef = useRef(0);
+  // The POST-broadcast gate (pendingMint.uiEpoch, also handleReauth): the success / failure
+  // dialog of a sent transaction is shown only in the same modal generation and wallet.
+  // Unlike submitEpochRef it also leaves out what decides what a submit sends but cannot
+  // change a sent tx's outcome, and moves on its own while the modal is up: Mint↔Relay
+  // (isChainMode), the on-chain/temporary branch and the relay's parent. The relay range they
+  // follow moves with location, time and a weather re-ask, whose answer can land while the
+  // wallet prompt is open. Counting them hid a paid mint's success dialog and left the form
+  // submittable again.
+  const uiEpochRef = useRef(0);
 
   // Animation data for success dialog (preserved after pendingMint is cleared)
   const [animationData, setAnimationData] = useState<MintAnimationData | null>(null);
+  // The NFT behind the success dialog: set for an on-chain mint (the dialog then ends
+  // on the result card), null for an off-chain Light post.
+  const [mintedToken, setMintedToken] = useState<Token | null>(null);
 
   // Redux state
   const dispatch = useAppDispatch();
@@ -181,7 +207,13 @@ export default function NewMintModal({
 
   // Wallet and auth
   const { address, isConnected, chainId } = useAccount();
-  const { isAuthenticated, authenticate, retryIssue: authRetryIssue } = useSiweAuth();
+  const {
+    isAuthenticated,
+    isAuthenticating,
+    authenticate,
+    cancelAuthentication,
+    retryIssue: authRetryIssue,
+  } = useSiweAuth();
   // Wrong-network recovery for the on-chain submit button (single supported chain).
   const { onSwitchNetwork, isSwitching } = useTargetChainSwitch();
 
@@ -195,19 +227,18 @@ export default function NewMintModal({
     recheckTransactionStatus,
   } = useMintingLogic({ type: 'basic' });
 
-  const isSignalParent = selectedToken?.id.startsWith('sig_') ?? false;
-  // Experiment #169: in A/B treat the parent as absent; in A force a temporary post.
-  const effectiveSignalParent = ignoreParent ? false : isSignalParent;
-  const effectiveParentInRange = ignoreParent ? false : isParentInRange;
   // Single source of truth for on-chain vs off-chain, matching the actual submit
   // branch in handleSubmit. NOTE: a signal parent that is OUT of range still mints
   // ON-CHAIN, so this must not collapse to "a signal parent exists" (the retired
   // willPostEphemeral did, which would have skipped the wrong-network guard here).
-  const isOnChainSubmit =
-    !forceTemporaryPost && isConnected && !(effectiveSignalParent && effectiveParentInRange);
-  // Equivalent to the previous `willPostEphemeral && effectiveParentInRange` form:
-  // under effectiveParentInRange=true, !isOnChainSubmit === willPostEphemeral.
-  const isChainMode = !!selectedToken && !isOnChainSubmit && effectiveParentInRange;
+  // The Bar center button's look reads the same mintsOnChain.
+  const isOnChainSubmit = mintsOnChain(isConnected, selectedToken?.id, isParentInRange);
+  // Equivalent to the previous `willPostEphemeral && isParentInRange` form:
+  // under isParentInRange=true, !isOnChainSubmit === willPostEphemeral.
+  const isChainMode = !!selectedToken && !isOnChainSubmit && isParentInRange;
+  // The parent a submit sends: only a relay's temporary post carries one (handleTemporaryPost
+  // adds it under this same condition); an on-chain mint here carries none.
+  const sentParentId = isChainMode ? selectedToken?.id : undefined;
 
   // Wrong-network state (fail-closed: an unknown/undefined chainId counts as
   // wrong so we never let an on-chain submit proceed on an unverifiable chain).
@@ -243,13 +274,19 @@ export default function NewMintModal({
     };
   }, []);
 
-  // 送信可否の committed 世代番号。payload の分岐・参照先を決める入力が commit される
-  // たびに進める: isOpen（外部 close）/ isChainMode（Mint↔Relay のコンテンツ差替）/
-  // selectedToken?.id（親の参照先 — 同一モードのまま sig_1→sig_2 に差し替わっても
-  // stale な親で送信しない。オブジェクト identity は再レンダーで誤爆するため id のみ）/
-  // isParentInRange・ignoreParent・forceTemporaryPost・isConnected（parent 付与と
-  // mint/temporary の分岐入力）/ address（アカウント切替 — isConnected のまま
+  // 送信可否の committed 世代番号。送る中身（オンチェーンか一時投稿か・付ける親・送る人）を
+  // 決める入力が commit されるたびに進める: isOpen（外部 close）/ isChainMode（Mint↔Relay の
+  // コンテンツ差替）/ sentParentId（一時投稿のリレーに付ける親 — 同一モードのまま
+  // sig_1→sig_2 に差し替わっても stale な親で送信しない。オブジェクト identity は再レンダーで
+  // 誤爆するため id のみ）/ isOnChainSubmit・isConnected（mint/temporary の分岐）/
+  // address（アカウント切替 — isConnected のまま
   // 別アカウントに変わると署名者・owner が click 時 closure と食い違う）。
+  // 範囲の判定 isParentInRange（位置・時間・天気の聞き直しで動く）そのものは見ない。上の分岐と
+  // isChainMode を通してだけ送る中身に効く。オンチェーンのミントは親を送らないので、
+  // 選んだ親の差し替えや、地図のキャッシュ掃除（30 秒ごと）で親が消えること
+  // （selectedToken が null に）でも取り消さない（取り消すと、取れた署名が黙って捨てられる）。
+  // 例外: isConnected・address は一時投稿の中身を変えないが、prepare 待機中（変換の確定待ちの
+  // ごく短いあいだ）に変わると一時投稿も取り消す（無害: もう一度押せば送れる）。
   // 本文と GPS 座標は対象外（内容は prepareSubmit / クリック時点の値が正）。
   // layout effect は commit と同期し、concurrent render の破棄には反応しない。
   useLayoutEffect(() => {
@@ -258,16 +295,10 @@ export default function NewMintModal({
     // intentionally ignore wallet/parent drift after their body is frozen, but
     // an external isOpen=false commit must invalidate them immediately.
     showMintDialogRef.current = isOpen;
-  }, [
-    isOpen,
-    isChainMode,
-    selectedToken?.id,
-    isParentInRange,
-    ignoreParent,
-    forceTemporaryPost,
-    isConnected,
-    address,
-  ]);
+  }, [isOpen, isChainMode, sentParentId, isOnChainSubmit, isConnected, address]);
+  useLayoutEffect(() => {
+    uiEpochRef.current += 1;
+  }, [isOpen, isConnected, address]);
 
   // On-chain-only chain epoch (see chainEpochRef above). Undefined for off-chain
   // Light posts so a wallet chain change never invalidates them.
@@ -381,15 +412,16 @@ export default function NewMintModal({
       setPendingMint(null);
 
       // ---- UI（成功ダイアログ）: 送信時のモーダル文脈が生きている場合のみ ----
-      // submitEpochRef は外部 close・親/アカウント切替・再オープンの commit ごとに
+      // uiEpochRef は外部 close・アカウント切替・再オープンの commit ごとに
       // layout effect で進む。layout effect は passive のこの effect より必ず先に
       // 走るため、close と receipt が同じ commit に入っても確実に不一致になる
       // （effect 間の stale closure に依存しない）。アニメーションは送信時に確定した
       // データを使う（receipt 時の現在地・現在の地図キャプチャは参照しない）
-      if (uiEpoch !== submitEpochRef.current || !showMintDialogRef.current) {
+      if (uiEpoch !== uiEpochRef.current || !showMintDialogRef.current) {
         return;
       }
       setAnimationData(mintAnimation);
+      setMintedToken({ ...token, transactionHash: finalTransactionHash });
       setShowMintDialog(false);
       setShowSuccessDialog(true);
     }
@@ -412,13 +444,14 @@ export default function NewMintModal({
     setIsSubmitting(false);
 
     // Preserve terminal truth even after the original modal context was closed, but
-    // never reopen stale UI for a different wallet/parent/modal generation.
-    if (uiEpoch !== submitEpochRef.current || !showMintDialogRef.current) return;
+    // never reopen stale UI for a different wallet/modal generation.
+    if (uiEpoch !== uiEpochRef.current || !showMintDialogRef.current) return;
 
     setShowMintDialog(false);
     setMintError(transactionFailure.message);
     setAuthErrorActive(false);
     setMintRetryIssue(null);
+    setMintIncident(null);
     setShowErrorDialog(true);
   }, [transactionFailure, pendingMint]);
 
@@ -509,14 +542,15 @@ export default function NewMintModal({
           ok: false,
           retryable: true,
           retryIssue: null,
-          message: 'Connection interrupted. Retry to confirm whether the Light was posted.',
+          message: t('body.signalConnectionLost'),
         };
       }
 
       if (!response.ok) {
         if (response.status === 429 || response.status === 503) {
+          const rateLimitMessage = t('body.signalRateLimited');
           const failure = await parseClientFailure(response, {
-            fallbackMessage: SIGNAL_POST_RATE_LIMIT_MESSAGE,
+            fallbackMessage: rateLimitMessage,
             maxRetryAfterSeconds: SIGNAL_POST_MAX_RETRY_AFTER_SECONDS,
             fallbackRetryAfterSeconds: SIGNAL_POST_FALLBACK_RETRY_AFTER_SECONDS,
           });
@@ -525,7 +559,7 @@ export default function NewMintModal({
               ok: false,
               retryable: true,
               retryIssue: null,
-              message: SIGNAL_POST_RATE_LIMIT_MESSAGE,
+              message: rateLimitMessage,
             };
           }
           return {
@@ -537,16 +571,24 @@ export default function NewMintModal({
         }
 
         const errorData = (await response.json().catch(() => null)) as unknown;
-        const serverMessage =
+        const body =
           errorData !== null && typeof errorData === 'object'
-            ? ((errorData as { message?: unknown; error?: unknown }).message ??
-              (errorData as { message?: unknown; error?: unknown }).error)
+            ? (errorData as { message?: unknown; error?: unknown; code?: unknown })
             : undefined;
+        const serverMessage = body ? (body.message ?? body.error) : undefined;
+        const code = body?.code;
         return {
           ok: false,
           retryable: response.status === 408 || response.status >= 500,
           retryIssue: null,
-          message: typeof serverMessage === 'string' ? serverMessage : 'Failed to post signal',
+          // en keeps showing the server's text; ja shows its own sentence, chosen by code.
+          message:
+            isSignalErrorCode(code) && typeof serverMessage === 'string'
+              ? tErrors(`signals.${code}`, { detail: serverMessage })
+              : t('body.signalFailed', {
+                  hasDetail: typeof serverMessage === 'string' ? 'yes' : 'no',
+                  detail: typeof serverMessage === 'string' ? serverMessage : '',
+                }),
         };
       }
 
@@ -568,7 +610,7 @@ export default function NewMintModal({
           ok: false,
           retryable: true,
           retryIssue: null,
-          message: 'The post result could not be confirmed. Retry to check the same Light.',
+          message: t('body.signalUnconfirmed'),
         };
       }
     } finally {
@@ -608,6 +650,7 @@ export default function NewMintModal({
       // Facts above survive a late response; stale modal UI does not reopen.
       if (isSignalAttemptAbandoned(attempt)) return;
       setAnimationData(attempt.animationData);
+      setMintedToken(null);
       setShowErrorDialog(false);
       setMintError('');
       setMintRetryIssue(null);
@@ -636,6 +679,7 @@ export default function NewMintModal({
     setShowMintDialog(false);
     setMintError(outcome.message);
     setMintRetryIssue(null);
+    setMintIncident(null);
     setShowErrorDialog(true);
   };
 
@@ -647,14 +691,14 @@ export default function NewMintModal({
     const attemptToken = submitAttemptRef.current;
     setIsSubmitting(true);
     try {
-      const isSignalParentLocal = selectedToken?.id.startsWith('sig_') ?? false;
+      const isSignalParentLocal = selectedToken ? isSignalId(selectedToken.id) : false;
       const requestBody: Record<string, unknown> = {
         latitude: gpsPosition.latitude,
         longitude: gpsPosition.longitude,
         message: committed,
       };
 
-      if (!ignoreParent && selectedToken && isParentInRange) {
+      if (selectedToken && isParentInRange) {
         requestBody.parentId = selectedToken.id;
         requestBody.parentType = isSignalParentLocal ? 'signal' : 'nft';
         if (isSignalParentLocal) {
@@ -664,7 +708,7 @@ export default function NewMintModal({
 
       // Freeze every retry-relevant value immediately before the first POST.
       if (isStale()) return;
-      const hasParent = !ignoreParent && !!selectedToken && isParentInRange;
+      const hasParent = !!selectedToken && isParentInRange;
       const attempt: PendingSignalPostAttempt = {
         idempotencyKey: crypto.randomUUID(),
         bodyJson: JSON.stringify(requestBody),
@@ -723,8 +767,8 @@ export default function NewMintModal({
   // Handle on-chain minting for connected users
   // committed: prepareSubmit() で確定した本文（閉包の stale な text は使わない）
   // isStale: 送信コンテキスト失効判定（handleSubmit の epoch/attempt/dialog closure）
-  // epochAtSubmit: 送信開始時の committed 世代。receipt effect の成功ダイアログ許可判定に使う
-  const handleMint = async (committed: string, isStale: () => boolean, epochAtSubmit: number) => {
+  // uiEpochAtSubmit: 送信開始時の uiEpochRef。receipt effect の成功ダイアログ許可判定に使う
+  const handleMint = async (committed: string, isStale: () => boolean, uiEpochAtSubmit: number) => {
     if (!gpsPosition || !address) return;
 
     mintStartRef.current = performance.now();
@@ -739,7 +783,8 @@ export default function NewMintModal({
       // Guard against state updates after component unmount
       if (!mountedRef.current) return;
 
-      // 認証待機中（ウォレット操作）にアカウント・親・ダイアログ状態が変わったら中止
+      // 認証待機中（ウォレット操作）にアカウント・ダイアログ状態・オンチェーン/一時投稿の分岐が
+      // 変わったら中止（オンチェーンのミントは親を送らないので、親の差し替えや消失では中止しない）
       if (isStale()) {
         setIsSubmitting(false);
         return;
@@ -747,11 +792,12 @@ export default function NewMintModal({
 
       if (!authSuccess) {
         setIsSubmitting(false);
-        setMintError('Authentication failed. Please try again.');
+        setMintError(t('body.authFailed'));
         // Keep the recovery action stable even if AuthProvider consumes its
         // transient 429/503 metadata when an explicit retry begins.
         setAuthErrorActive(true);
         setShowMintDialog(false);
+        setMintIncident(null);
         setShowErrorDialog(true);
         return;
       }
@@ -797,12 +843,16 @@ export default function NewMintModal({
         // Analytics: submit_latency = time from commit (button click → mintStartRef)
         // to the transaction being broadcast. Distinct from mint_confirmed's
         // mint_latency_sec, which measures all the way to on-chain confirmation.
-        tracker.track('submit_latency', {
-          duration_sec: mintStartRef.current
-            ? Math.round((performance.now() - mintStartRef.current) / 100) / 10
-            : 0,
-          mint_type: 'new',
-        });
+        // #349: a recovered success surfaces the hash long after broadcast, so
+        // recording it here would poison the click-to-broadcast metric.
+        if (!result.recovered) {
+          tracker.track('submit_latency', {
+            duration_sec: mintStartRef.current
+              ? Math.round((performance.now() - mintStartRef.current) / 100) / 10
+              : 0,
+            mint_type: 'new',
+          });
+        }
 
         // Transaction submitted to network, waiting for confirmation
         // Create token object but DON'T insert to Redux yet - wait for confirmation
@@ -823,12 +873,13 @@ export default function NewMintModal({
         setPendingMint({
           token,
           submittedHash: result.hash,
-          uiEpoch: epochAtSubmit,
+          uiEpoch: uiEpochAtSubmit,
           animationData: {
             latitude: gpsPosition.latitude,
             longitude: gpsPosition.longitude,
             colorIndex: result.computedColorIndex?.id ?? 0,
             message: committed,
+            tokenId: token.tokenId,
             // 事前キャプチャは「取得時座標が送信座標の近傍」の場合だけ使う。
             // 入力中に移動していたら渡さない — MintAnimationScene が送信座標で
             // 再取得する（地図中心 A / 煙・空 B の不整合を防ぐ）
@@ -855,6 +906,7 @@ export default function NewMintModal({
           setMintError(result.error || result.retryIssue.message);
           setAuthErrorActive(false);
           setMintRetryIssue(result.retryIssue);
+          setMintIncident(null);
           setShowErrorDialog(true);
           setIsSubmitting(false);
           return;
@@ -867,7 +919,8 @@ export default function NewMintModal({
         }
         // Close mint dialog, open error dialog
         setShowMintDialog(false);
-        setMintError(result?.error || 'An unknown error occurred');
+        setMintError(result?.error || t('body.unknown'));
+        setMintIncident(result?.incident ?? null);
         setAuthErrorActive(result?.errorCode === 'AUTH_REQUIRED');
         setMintRetryIssue(null);
         setShowErrorDialog(true);
@@ -884,9 +937,16 @@ export default function NewMintModal({
 
       // Close mint dialog, open error dialog
       setShowMintDialog(false);
-      setMintError(error instanceof Error ? error.message : 'Mint failed');
+      // en shows the raw message as before; other locales show the translated fallback.
+      setMintError(
+        t('body.mintFailed', {
+          hasDetail: error instanceof Error ? 'yes' : 'no',
+          detail: error instanceof Error ? error.message : '',
+        }),
+      );
       setAuthErrorActive(false);
       setMintRetryIssue(null);
+      setMintIncident(null);
       setShowErrorDialog(true);
       setIsSubmitting(false);
     }
@@ -898,8 +958,9 @@ export default function NewMintModal({
   // When parent is a signal AND in range, post ephemeral (chain mode)
   // to prevent on-chain NFT → ephemeral signal reference (graph breaks on expiry).
   // Out of range: ignore signal parent, proceed with normal NFT mint.
-  // Note: isSignalParent / isOnChainSubmit / isChainMode are now defined
-  // near the hooks (above) so the popup-wallet guard can reuse them — Issue #100.
+  // Note: isOnChainSubmit / isChainMode are defined near the hooks (above) because the
+  // network-switch button and the session-cutoff gate read them too. isOnChainSubmit comes
+  // from mintsOnChain, which also decides the Bar center button's look — change both together.
   const handleSubmit = async () => {
     // Fail-closed final guard (independent of the button's UI branching): never
     // start an on-chain submit on the wrong / unverifiable network. Off-chain
@@ -916,19 +977,20 @@ export default function NewMintModal({
     const attempt = ++submitAttemptRef.current;
 
     // 送信開始時点の committed 世代（payload を決める入力の layout effect が進める）。
-    // uiEpoch は成功ダイアログ（broadcast 後）の gate に使うため chain epoch を混ぜない。
-    const uiEpochAtSubmit = submitEpochRef.current;
+    // broadcast 後の成功ダイアログの gate は uiEpochRef（chain epoch・範囲・モード・親を混ぜない）。
+    const epochAtSubmit = submitEpochRef.current;
+    const uiEpochAtSubmit = uiEpochRef.current;
     const chainEpochAtSubmit = chainEpochRef.current;
     // 送信コンテキストの失効判定。prepare 直後だけでなく、認証・署名 API・ウォレット署名
     // などの各非同期境界の後と外部副作用の直前でも再検証する（外部 close /
-    // Mint↔Relay 差替 / 親・アカウント切替 / on-chain 時のチェーン切替対策）。世代番号は
+    // Mint↔Relay 差替 / 一時投稿のリレーの親・アカウント切替 / on-chain 時のチェーン切替対策）。世代番号は
     // layout effect（= commit と同期）で進むため、close の commit 直後に resolve が
     // 割り込んでも確実に不一致になる。注意: Genkouyoushi ハンドルの同一性比較は使わない —
     // handle は再レンダーで再生成され得るため、isPreparingSubmit の再レンダーだけで
     // 正常送信まで中止してしまう（レビュー指摘の回帰）。chain epoch は PRE-broadcast の
     // 失効だけに効かせ、broadcast 後（handleMint 内の uiEpoch gate）には波及させない。
     const isStale = () =>
-      uiEpochAtSubmit !== submitEpochRef.current ||
+      epochAtSubmit !== submitEpochRef.current ||
       (isOnChainSubmit && chainEpochAtSubmit !== chainEpochRef.current) ||
       attempt !== submitAttemptRef.current ||
       !showMintDialogRef.current;
@@ -943,7 +1005,6 @@ export default function NewMintModal({
       // 変換キャンセル等で空になった場合は送信しない（ボタンは disabled に戻る）
       if (committed.length < 1) return;
 
-      // #169: forceTemporaryPost (A) → always temporary; ignoreParent (A/B) → no chaining.
       // isOnChainSubmit は上のフックで実分岐と同一定義（signal parent 範囲外も on-chain）。
       if (isOnChainSubmit) {
         await handleMint(committed, isStale, uiEpochAtSubmit);
@@ -964,14 +1025,25 @@ export default function NewMintModal({
 
   const handleMintDialogClose = () => {
     // prepare 待機中（isPreparingSubmit）もユーザー close は遮断 —
-    // Dialog は閉じず、prepare 完了後に元の送信が 1 回だけ継続する
-    if (!isSubmitting && !isPreparingSubmit) {
+    // Dialog は閉じず、prepare 完了後に元の送信が 1 回だけ継続する。
+    // 例外は SIWE 署名待ち（isAuthenticating）: モバイルで MetaMask へのディープリンクが
+    // 落ちると署名要求は永久に pending になり得るので、「やめる」で離脱できる
+    //（isPreparingSubmit も handleSubmit の finally まで true のまま = 署名待ち中も true）。
+    if (isAuthenticating || (!isSubmitting && !isPreparingSubmit)) {
       // Abort any in-flight API requests
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
 
       submitAttemptRef.current += 1; // close 遷移で attempt を同期的に失効
       showMintDialogRef.current = false;
+      // 署名待ちの待ち手を今すぐ解放する（要求自体は Provider に残り、次の authenticate() が
+      // 同じ要求を待つ）。handleMint は authenticate() の戻りで isStale() を先に見るので、
+      // この close は無音で終わる。handleSubmit の finally は attempt 不一致で lock を
+      // 解放しないため、ここで戻す（handleErrorDialogClose と同じ）。
+      cancelAuthentication();
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+      setIsPreparingSubmit(false);
       setShowMintDialog(false);
       setText('');
       setHasDraftText(false);
@@ -984,12 +1056,10 @@ export default function NewMintModal({
   };
 
   const handleSuccessDialogClose = () => {
-    // Explicitly clear mintAnimationActive to ensure ARView resumes
-    // (belt-and-suspenders: MintSuccessDialog useEffect cleanup also dispatches this)
-    dispatch(setMintAnimationActive(false));
     setShowSuccessDialog(false);
     setText('');
     setAnimationData(null);
+    setMintedToken(null);
     onClose();
   };
 
@@ -1007,17 +1077,18 @@ export default function NewMintModal({
     setIsReauthenticating(true);
     // Snapshot both fences before awaiting the wallet request:
     // - submitAttemptRef: bumped on open/close transitions + close handlers (dismissal).
-    // - submitEpochRef: bumped on account (address) / parent-token / mint-mode /
-    //   connection changes (the committed submit generation).
-    // A change in either means the modal was dismissed or its context moved on, so a
+    // - uiEpochRef: bumped on reopen and account (address) / connection changes.
+    // A change in either means the modal was dismissed or the wallet changed, so a
     // late-resolving re-auth must NOT force a stale form back open (e.g. re-auth for
-    // wallet A completing after the user switched to wallet B).
+    // wallet A completing after the user switched to wallet B). A relay range or mode that
+    // moved meanwhile (submitEpochRef) does not count: the form reopens as it now is, and
+    // nothing is sent until the user presses again.
     const attemptAtStart = submitAttemptRef.current;
-    const epochAtStart = submitEpochRef.current;
+    const epochAtStart = uiEpochRef.current;
     try {
       const ok = await authenticate();
       if (!mountedRef.current) return;
-      if (submitAttemptRef.current !== attemptAtStart || submitEpochRef.current !== epochAtStart) {
+      if (submitAttemptRef.current !== attemptAtStart || uiEpochRef.current !== epochAtStart) {
         return;
       }
       if (ok) {
@@ -1051,6 +1122,9 @@ export default function NewMintModal({
     // the passive [isOpen] effect fires too late to be the sole guard, so a
     // late-resolving authenticate() could otherwise reopen a just-dismissed form.
     submitAttemptRef.current += 1;
+    // Release the re-auth waiter (dropped mobile deep link); the request itself stays
+    // parked in the Provider for the next authenticate().
+    cancelAuthentication();
     pendingSignalPostRef.current = null;
     setSignalRetryIssue(null);
     setMintRetryIssue(null);
@@ -1096,18 +1170,23 @@ export default function NewMintModal({
           onSubmit={handleSubmit}
           canSubmit={canSubmit}
           isSubmitting={actualIsSubmitting}
+          canCancel={isAuthenticating}
           refTokenId={selectedToken?.tokenId ?? selectedToken?.id ?? ''}
+          parentToken={selectedToken ?? null}
           parentColorIndex={selectedToken?.numericColorIndex ?? 13}
           newColorIndex={13}
           parentRefCount={parseInt(selectedToken?.refCount || '0', 10)}
           isOnChain={false}
-          submitLabel="Light to Relay"
           genkouyoushiRef={genkouyoushiRef}
           onDraftStateChange={setHasDraftText}
           showSwitchNetwork={showSwitchNetwork}
           onSwitchNetwork={onSwitchNetwork}
           isSwitching={isSwitching}
-          transactionStatusMessage={transactionStatusUnknown?.message}
+          transactionStatusMessage={
+            loadingStage === 'verifying'
+              ? tErrors('transaction.verifying')
+              : transactionStatusUnknown?.message
+          }
           onRecheckTransaction={
             transactionStatusUnknown ? () => void recheckTransactionStatus() : undefined
           }
@@ -1121,13 +1200,18 @@ export default function NewMintModal({
           onSubmit={handleSubmit}
           canSubmit={canSubmit}
           isSubmitting={actualIsSubmitting}
-          isWalletConnected={!forceTemporaryPost && isConnected}
+          canCancel={isAuthenticating}
+          isWalletConnected={isConnected}
           genkouyoushiRef={genkouyoushiRef}
           onDraftStateChange={setHasDraftText}
           showSwitchNetwork={showSwitchNetwork}
           onSwitchNetwork={onSwitchNetwork}
           isSwitching={isSwitching}
-          transactionStatusMessage={transactionStatusUnknown?.message}
+          transactionStatusMessage={
+            loadingStage === 'verifying'
+              ? tErrors('transaction.verifying')
+              : transactionStatusUnknown?.message
+          }
           onRecheckTransaction={
             transactionStatusUnknown ? () => void recheckTransactionStatus() : undefined
           }
@@ -1140,6 +1224,8 @@ export default function NewMintModal({
           isOpen={showSuccessDialog}
           onClose={handleSuccessDialogClose}
           mintData={animationData}
+          isOnChain={mintedToken !== null}
+          mintedToken={mintedToken}
         />
       )}
 
@@ -1147,7 +1233,18 @@ export default function NewMintModal({
       <MintErrorDialog
         isOpen={showErrorDialog}
         onClose={handleErrorDialogClose}
-        errorMessage={visibleRetryIssue?.message ?? mintError}
+        errorMessage={
+          // PR1B-2b (review round 4): the CURRENT failure's message wins only
+          // when it carries its own incident (a real HTTP failure from THIS
+          // cycle) — that is the stale-gate case. Otherwise the live retry
+          // gate's precise message (countdown semantics) stays primary, so an
+          // auth 429/503 is not hidden behind a generic "try again".
+          // A mint gate's copy is mintError (translated by the hook); its retryIssue.message
+          // stays the English it was parsed with.
+          mintIncident && mintError
+            ? mintError
+            : ((mintRecoveryActive ? mintError : visibleRetryIssue?.message) ?? mintError)
+        }
         onReauth={authErrorActive ? handleReauth : undefined}
         isReauthenticating={isReauthenticating}
         onRetry={
@@ -1159,18 +1256,19 @@ export default function NewMintModal({
         }
         isRetrying={isSubmitting}
         retryIssue={visibleRetryIssue ?? undefined}
+        incident={mintIncident}
         title={
           authRateRecoveryActive
-            ? 'Authentication temporarily unavailable'
+            ? t('title.authUnavailable')
             : mintRecoveryActive
-              ? 'Mint temporarily unavailable'
+              ? t('title.mintUnavailable')
               : undefined
         }
         actionLabel={
           authRateRecoveryActive
-            ? 'Retry authentication'
+            ? t('action.retryAuth')
             : mintRecoveryActive
-              ? 'Back to mint'
+              ? t('action.backToMint')
               : undefined
         }
       />

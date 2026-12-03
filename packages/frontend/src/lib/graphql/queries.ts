@@ -24,33 +24,6 @@ export const TOKEN_MAP_FRAGMENT = gql`
 `;
 
 /**
- * Map display fragment with owner - for detailed views
- */
-export const TOKEN_MAP_WITH_OWNER_FRAGMENT = gql`
-  fragment TokenMapWithOwnerFragment on Token {
-    id
-    tokenId
-    owner {
-      id
-      address
-    }
-    latitude
-    longitude
-    colorIndex
-    treeId
-    generation
-    h3r6
-    h3r8
-    h3r10
-    h3r12
-    message
-    refCount
-    createdAt
-    blockNumber
-  }
-`;
-
-/**
  * Map display fragment with owner and references - for MEDIUM_ZOOM
  * Includes referringTo/referredBy for connection lines and marquee width calculation
  */
@@ -417,100 +390,6 @@ export function getH3QueryForZoom(zoom: number): H3QueryConfig {
 }
 
 /**
- * H3エリア内の最近のミントイベントを検索するクエリ
- */
-export const SEARCH_RECENT_MINTS_BY_H3 = gql`
-  query SearchRecentMintsByH3($h3r6: [String!], $h3r8: [String!], $first: Int = 20) {
-    mintEvents(first: $first, where: { h3r6_in: $h3r6 }, orderBy: timestamp, orderDirection: desc) {
-      id
-      tokenId
-      to {
-        id
-        address
-      }
-      from
-      treeId
-      generation
-      h3r6
-      h3r8
-      h3r10
-      h3r12
-      timestamp
-      blockNumber
-      transactionHash
-      token {
-        id
-        latitude
-        longitude
-        elevation
-        colorIndex
-        message
-      }
-    }
-  }
-`;
-
-/**
- * 特定のH3セルの詳細情報を取得するクエリ
- */
-export const GET_H3_CELL_DETAILS = gql`
-  query GetH3CellDetails($h3r12: String!) {
-    tokens(where: { h3r12: $h3r12 }, orderBy: createdAt, orderDirection: desc) {
-      id
-      tokenId
-      owner {
-        id
-        address
-      }
-      latitude
-      longitude
-      elevation
-      quadrant
-      colorIndex
-      treeId
-      generation
-      treeIndex
-      h3r6
-      h3r8
-      h3r10
-      h3r12
-      message
-      refCount
-      referringTo {
-        id
-        fromToken {
-          id
-          tokenId
-        }
-        toToken {
-          id
-          tokenId
-        }
-        distance
-        isInitialReference
-      }
-      referredBy {
-        id
-        fromToken {
-          id
-          tokenId
-        }
-        toToken {
-          id
-          tokenId
-        }
-        distance
-        isInitialReference
-        createdAt
-      }
-      createdAt
-      blockNumber
-      transactionHash
-    }
-  }
-`;
-
-/**
  * トークン詳細フラグメント (V3.2.1)
  */
 export const TOKEN_FRAGMENT = gql`
@@ -596,131 +475,6 @@ export const TOKEN_REFERENCE_MINIMAL = gql`
 `;
 
 /**
- * 初期深度でのトークングラフ取得クエリ (V3.2.1)
- * referringTo/referredBy は TokenReference[] を返すので、toToken/fromToken を経由してアクセス
- */
-export const GET_TOKEN_WITH_REFERENCES = gql`
-  ${TOKEN_FRAGMENT}
-  ${TOKEN_REFERENCE_FRAGMENT}
-  query GetTokenWithReferences($id: ID!) {
-    token(id: $id) {
-      ...TokenFragment
-      referringTo {
-        id
-        distance
-        isInitialReference
-        toToken {
-          ...TokenFragment
-          referringTo {
-            id
-            distance
-            isInitialReference
-            toToken {
-              ...TokenReferenceFragment
-            }
-          }
-          referredBy {
-            id
-            distance
-            isInitialReference
-            createdAt
-            fromToken {
-              ...TokenReferenceFragment
-            }
-          }
-        }
-      }
-      referredBy {
-        id
-        distance
-        isInitialReference
-        createdAt
-        fromToken {
-          ...TokenFragment
-          referringTo {
-            id
-            distance
-            isInitialReference
-            toToken {
-              ...TokenReferenceFragment
-            }
-          }
-          referredBy {
-            id
-            distance
-            isInitialReference
-            createdAt
-            fromToken {
-              ...TokenReferenceFragment
-            }
-          }
-        }
-      }
-    }
-  }
-`;
-
-/**
- * バッチでトークンを取得するクエリ (V3.2.1)
- */
-export const BATCH_TOKENS_QUERY = gql`
-  ${TOKEN_FRAGMENT}
-  ${TOKEN_REFERENCE_FRAGMENT}
-  query BatchTokens($ids: [ID!]!, $first: Int = 100) {
-    tokens(where: { id_in: $ids }, first: $first) {
-      ...TokenFragment
-      referringTo {
-        id
-        distance
-        isInitialReference
-        toToken {
-          ...TokenReferenceFragment
-        }
-      }
-      referredBy {
-        id
-        distance
-        isInitialReference
-        createdAt
-        fromToken {
-          ...TokenReferenceFragment
-        }
-      }
-    }
-  }
-`;
-
-/**
- * 単一トークン詳細取得クエリ (V3.2.1)
- */
-export const GET_TOKEN_DETAILS = gql`
-  ${TOKEN_FRAGMENT}
-  ${TOKEN_REFERENCE_FRAGMENT}
-  query GetTokenDetails($id: ID!) {
-    token(id: $id) {
-      ...TokenFragment
-      referringTo {
-        id
-        distance
-        isInitialReference
-        toToken {
-          ...TokenReferenceFragment
-        }
-      }
-      referredBy {
-        id
-        distance
-        isInitialReference
-        createdAt
-        fromToken {
-          ...TokenReferenceFragment
-        }
-      }
-    }
-  }
-`;
-
-/**
  * コレクションページネーション用クエリ
  * User.balanceで正確な所有数を取得し、不完全なTokenエンティティの作成を回避
  */
@@ -776,6 +530,18 @@ export const GET_MY_COLLECTION_PAGE = gql`
 `;
 
 /**
+ * トークン ID からその Tree 番号だけを引くクエリ（一時投稿の根の NFT が地図に未読込のとき）
+ */
+export const GET_TOKEN_TREE_ID = gql`
+  query GetTokenTreeId($id: ID!) {
+    token(id: $id) {
+      id
+      treeId
+    }
+  }
+`;
+
+/**
  * Tree番号で指定されたトークンをすべて取得するクエリ (V3.2.1)
  * 参照関係のトークンも含めて取得して完全な木構造を構築
  */
@@ -819,32 +585,6 @@ export const GET_TREE_TOKENS = gql`
         isInitialReference
         createdAt
       }
-    }
-  }
-`;
-
-/**
- * 最近作成されたトークンを取得するクエリ（デバッグ用） (V3.2.1)
- */
-export const GET_RECENT_TOKENS = gql`
-  query GetRecentTokens($first: Int = 10) {
-    tokens(first: $first, orderBy: createdAt, orderDirection: desc) {
-      id
-      tokenId
-      owner {
-        id
-        address
-      }
-      latitude
-      longitude
-      h3r6
-      h3r8
-      h3r10
-      h3r12
-      totalDistance
-      maxChildDistance
-      createdAt
-      blockNumber
     }
   }
 `;

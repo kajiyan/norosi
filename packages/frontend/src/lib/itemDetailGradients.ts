@@ -30,7 +30,7 @@ import { logger } from './logger';
 /**
  * Height constants (fallback values when DOM measurement not available)
  * These match the approximate rendered heights of ItemDetail sections
- * Exported for use in ReferredBySkeleton and ItemDetailReferredBy
+ * Exported for use in ItemDetailReferredBy
  */
 export const HEIGHTS = {
   /** ReferredByCard with content (actual measured height) */

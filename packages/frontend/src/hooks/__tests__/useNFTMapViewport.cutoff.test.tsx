@@ -3,6 +3,7 @@
  * - signals are fetched even while the cutoff status is 'error' (NFT reads are gated, signals
  *   are cutoff-independent — Phase 1)
  * - when the cutoff transitions to 'ready', an NFT fetch is forced for the current viewport
+ * And the debounced fetch a moveend schedules is skipped if the camera is moving again by then.
  */
 import React from 'react';
 import { renderHook, act } from '@testing-library/react';
@@ -181,5 +182,60 @@ describe('useNFTMapViewport cutoff behavior (Issue #323 Phase 2)', () => {
       expect(serialized).not.toContain(coordinate);
     }
     log.mockRestore();
+  });
+});
+
+describe('useNFTMapViewport debounced fetch while the camera moves', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.clearAllMocks();
+  });
+  afterEach(() => {
+    jest.runOnlyPendingTimers();
+    jest.useRealTimers();
+  });
+
+  it('skips a fetch that comes due mid-move and fetches when that move ends', () => {
+    let moving = false;
+    const handlers: Record<string, () => void> = {};
+    const getBounds = jest.fn(() => ({
+      getWest: () => 139,
+      getSouth: () => 35,
+      getEast: () => 140,
+      getNorth: () => 36,
+    }));
+    const map = {
+      getBounds,
+      getZoom: () => 8,
+      isMoving: () => moving,
+      on: (type: string, fn: () => void) => {
+        handlers[type] = fn;
+      },
+      off: jest.fn(),
+      once: jest.fn(),
+      loaded: () => false, // no initial load fetch: only the debounced path reads the viewport
+    };
+    const mapRef = { current: { getMap: () => map } } as unknown as Parameters<
+      typeof useNFTMapViewport
+    >[0];
+    renderHook(() => useNFTMapViewport(mapRef, { enabled: true }), {
+      wrapper: wrapper(createTestStore()),
+    });
+
+    // A stopped flight's moveend, with the flight that replaced it still under way
+    moving = true;
+    act(() => {
+      handlers.moveend();
+      jest.advanceTimersByTime(300);
+    });
+    expect(getBounds).not.toHaveBeenCalled();
+
+    // That flight lands: its own moveend fetches for where the map stopped
+    moving = false;
+    act(() => {
+      handlers.moveend();
+      jest.advanceTimersByTime(300);
+    });
+    expect(getBounds).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,7 @@
+import { createHmac, hkdfSync } from 'crypto';
 import { checkRateLimit } from './index';
 import type { RateLimitResult } from '@/lib/stores';
+import { jwtSecretSchema } from '@/lib/config/envFieldSchemas';
 import type {
   RateLimitMetricContext,
   RateLimitRouteOperation,
@@ -25,7 +27,7 @@ export type PolicyStage = 'dev' | 'production' | 'local' | 'test';
 export type PolicyScope = 'ip' | 'wallet';
 
 export interface PolicyDefinition {
-  /** Bucket key prefix; the subject (IP or wallet) is appended verbatim. */
+  /** Bucket key prefix; the subject's keyed hash (never the raw IP or wallet) follows it. */
   keyPrefix: string;
   scope: PolicyScope;
   /** Closed operation label used by rate-limit observability. */
@@ -53,13 +55,6 @@ export const POLICY_DEFINITIONS = {
     routeOperation: 'weather',
     windowMs: 60000,
     maxByStage: withDevMax(10, 100),
-  },
-  ELEVATION_IP: {
-    keyPrefix: 'elev:ip:',
-    scope: 'ip',
-    routeOperation: 'elevation',
-    windowMs: 60000,
-    maxByStage: uniform(30),
   },
   AUTH_NONCE_IP: {
     keyPrefix: 'nonce:',
@@ -199,11 +194,59 @@ export function resolvePolicy(
 }
 
 /**
- * Check a policy for a subject. Production/local/test retain the legacy key exactly, preserving
- * active production counters. Dev prefixes every policy key with `dev:` so its counters cannot
- * mix with production in the currently shared Redis database. Wallet subjects are lowercased
- * so the JWT address always keys consistently. The returned closed metadata contains no
- * subject or store key; `rateLimitErrorResponse` uses it for safe blocked-response telemetry.
+ * Store key format version. v1 (until 2026-10) appended the raw IP or wallet address; v2
+ * appends a keyed hash, so the store never receives the raw identifier. The version sits
+ * before the policy prefix, so no v2 key can equal a v1 key.
+ */
+const SUBJECT_KEY_VERSION = 'v2';
+
+/** HKDF info for the subject key; no other key in NOROSI is derived with it. */
+const SUBJECT_KEY_INFO = 'norosi-rate-limit-subject-v2';
+
+/**
+ * The secret key for subject hashes: HKDF-SHA256 from JWT_SECRET with its own info label,
+ * so it never equals the JWT signing key or the nonce key. Every instance derives the same
+ * key, so one subject shares one counter across instances. Throws (with no secret detail)
+ * when JWT_SECRET is missing or weak; there is no fallback key.
+ */
+function subjectKey(): Buffer {
+  const secret = jwtSecretSchema.safeParse(process.env.JWT_SECRET);
+  if (!secret.success) throw new Error('Rate-limit subject key is not configured');
+  return Buffer.from(hkdfSync('sha256', secret.data, '', SUBJECT_KEY_INFO, 32));
+}
+
+/**
+ * HMAC-SHA256 of the subject, bound to the stage and policy so the same IP or wallet gives
+ * unrelated values across policies and stages.
+ */
+function hashSubject(stage: PolicyStage, policyId: PolicyId, subject: string): string {
+  return createHmac('sha256', subjectKey())
+    .update(`${stage}\0${policyId}\0${subject}`)
+    .digest('hex');
+}
+
+/**
+ * The store key for a subject under a policy: `v2:<prefix><hmac>`, with `dev:` in front on
+ * the dev stage so its counters cannot mix with production in the currently shared Redis
+ * database. Wallet addresses are lowercased first, so the JWT address always keys
+ * consistently. Throws when the hash key is unavailable.
+ */
+export function rateLimitStoreKey(
+  policyId: PolicyId,
+  subject: string,
+  stage: PolicyStage = resolveStage(process.env.STAGE, process.env.NODE_ENV),
+): string {
+  const def = POLICY_DEFINITIONS[policyId];
+  const normalizedSubject = def.scope === 'wallet' ? subject.toLowerCase() : subject;
+  const hashed = hashSubject(stage, policyId, normalizedSubject);
+  return `${stage === 'dev' ? 'dev:' : ''}${SUBJECT_KEY_VERSION}:${def.keyPrefix}${hashed}`;
+}
+
+/**
+ * Check a policy for a subject, counted under its keyed hash (see `rateLimitStoreKey`). If
+ * the hash key is unavailable the request is blocked like a store outage, never counted
+ * under the raw subject. The returned closed metadata contains no subject or store key;
+ * `rateLimitErrorResponse` uses it for safe blocked-response telemetry.
  */
 export async function checkRateLimitPolicy(
   policyId: PolicyId,
@@ -211,17 +254,24 @@ export async function checkRateLimitPolicy(
 ): Promise<PolicyRateLimitResult> {
   const def = POLICY_DEFINITIONS[policyId];
   const stage = resolveStage(process.env.STAGE, process.env.NODE_ENV);
-  const normalizedSubject = def.scope === 'wallet' ? subject.toLowerCase() : subject;
-  const legacyKey = `${def.keyPrefix}${normalizedSubject}`;
-  const key = stage === 'dev' ? `dev:${legacyKey}` : legacyKey;
+  const rateLimitMetric = { stage, routeOperation: def.routeOperation, kind: def.scope };
+
+  let key: string;
+  try {
+    key = rateLimitStoreKey(policyId, subject, stage);
+  } catch {
+    // Fail closed (Issue #60), as for a store outage: no raw subject, no fixed key.
+    console.error('[NOROSI] Rate limit subject key unavailable; request blocked');
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfter: 60,
+      reason: 'store-unavailable',
+      rateLimitMetric,
+    };
+  }
+
   const { max, windowMs } = resolvePolicy(stage, policyId);
   const result = await checkRateLimit(key, max, windowMs);
-  return {
-    ...result,
-    rateLimitMetric: {
-      stage,
-      routeOperation: def.routeOperation,
-      kind: def.scope,
-    },
-  };
+  return { ...result, rateLimitMetric };
 }

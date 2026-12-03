@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { tracker } from '@/lib/analytics';
+import { withoutMapPosition } from '@/lib/coordinateUrl';
 
 /**
  * Tracks page views on App Router route changes.
@@ -12,9 +13,7 @@ import { tracker } from '@/lib/analytics';
  * Google tag runs with `send_page_view=false` (set externally at the GTM
  * cutover), so this manual event is the canonical page view there; on the
  * research host the config tag already suppresses its automatic page_view and
- * relies on this event, which also carries the research identity
- * (participant_id / experiment_condition / order_position) via the tracker's
- * enrichment. On production hosts the tracker's transform replaces the raw
+ * relies on this event. On production hosts the tracker's transform replaces the raw
  * pathname/title with the sanitized route template before anything is pushed.
  * (The old production first-render skip — needed while the auto page_view was
  * live — was removed in PR-B; reinstating it would zero production landing
@@ -27,11 +26,14 @@ import { tracker } from '@/lib/analytics';
  */
 export function usePageViewTracking() {
   const pathname = usePathname();
+  // Moving the map (its `/@lat,lng,zoomz` segment) is not a new page.
+  const route = withoutMapPosition(pathname ?? '/');
 
   useEffect(() => {
     tracker.track('page_view', {
       page_path: pathname,
       page_title: document.title,
     });
-  }, [pathname]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per route, not per map move
+  }, [route]);
 }

@@ -1,0 +1,46 @@
+{
+  "skipToMain": "Skip to main content",
+  "header": {
+    "titleOwn": "My Collection",
+    "title": "Collection",
+    "owned": "{count, plural, one {<num>{count}</num> NFT owned} other {<num>{count}</num> NFTs owned}}",
+    "aria": {
+      "walletAddress": "Wallet address: "
+    }
+  },
+  "loading": "Loading your NFT collection...",
+  "loadingMore": "Loading more NFTs...",
+  "error": {
+    "title": "Failed to load NFT collection",
+    "body": "We couldn't load your NFTs. This might be due to a network issue or server problem.",
+    "tryAgain": "Try Again ({count}/3)",
+    "alert": "Error loading collection: {detail}",
+    "retry": "Retry",
+    "aria": {
+      "tryAgain": "Try Again ({count}/3)"
+    }
+  },
+  "grid": {
+    "aria": {
+      "title": "NFT Collection Grid",
+      "list": "NFT collection containing {shown} of {total} NFTs",
+      "loadMore": "Scroll to load more NFTs. Currently showing {shown} of {total} NFTs."
+    }
+  },
+  "empty": {
+    "title": "No NFTs yet",
+    "own": "You haven't minted any NFTs yet. Start creating your collection by minting your first location-based NFT.",
+    "mintFirst": "Mint Your First NFT",
+    "other": "This address does not own any NOROSI NFTs."
+  },
+  "card": {
+    "aria": {
+      "lineage": "View token lineage"
+    }
+  },
+  "fusen": {
+    "aria": {
+      "text": "Text: {text}"
+    }
+  }
+}

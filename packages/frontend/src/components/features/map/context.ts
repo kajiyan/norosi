@@ -8,10 +8,9 @@ export interface CaptureOptions {
   bearing?: number;
   pitch?: number;
   /**
-   * Output device-pixel ratio for the raster capture. Optional for backward
-   * compatibility with legacy callers (e.g. the deprecated `MapPlane`); the provider
-   * normalizes a missing value to `1`. `StaticMap` computes it once via
-   * `effectivePixelRatio()`; the mint path passes `2`.
+   * Output device-pixel ratio for the raster capture; the provider normalizes a missing
+   * value to `1`. `StaticMap` computes it once via `effectivePixelRatio()`; the mint path
+   * passes `2`.
    */
   pixelRatio?: number;
 }
@@ -34,18 +33,10 @@ export interface MapCaptureContextValue {
   clearCache: () => void;
   isReady: boolean;
   isProcessing: boolean;
-  /** @deprecated Always `null`. Per-instance failures are surfaced by each `StaticMap`
-   *  locally; a shared error would fan out to every sibling map. Slated for removal. */
-  error: string | null;
 }
 
 export type MapCaptureProviderProps = {
   children: React.ReactNode;
-  /** @deprecated No-op since the raster-capture migration (was forwarded to the WebGL
-   *  HiddenMap, now deleted). Kept for API stability; slated for removal. */
-  defaultAspectRatio?: string;
-  /** @deprecated No-op since the raster-capture migration. Slated for removal. */
-  defaultWidth?: number;
   maxCacheSize?: number;
   cacheDuration?: number;
 };

@@ -5,6 +5,7 @@ import { NOROSI_ABI, NOROSI_ADDRESS } from '@/contracts';
 import { checkContractVersionOnce } from '@/lib/contracts/devVersionCheck';
 import { MintingError } from '@/lib/errors/MintingError';
 import { logger } from '@/lib/logger';
+import { beginMetaMaskRequest, dismissMetaMaskHandoff } from '@/lib/wallet/metaMaskHandoff';
 
 // Constants for coordinate precision (used in calculateTokenId)
 const PRECISION = 1e6;
@@ -98,7 +99,7 @@ export interface MintWithChainParams extends MintParams {
 
 export const useNorosi = () => {
   const { address } = useAccount();
-  const { data: hash, writeContractAsync, error, isPending } = useWriteContract();
+  const { data: hash, writeContractAsync, error, isPending, reset } = useWriteContract();
   const publicClient = usePublicClient();
   const { data: walletClient } = useWalletClient();
 
@@ -506,6 +507,8 @@ export const useNorosi = () => {
       maxPriorityFeePerGas: maxPriorityFeePerGas?.toString(),
     });
 
+    // The SDK launch that follows belongs to this write (mobile "Open MetaMask" card).
+    const handoff = beginMetaMaskRequest();
     try {
       // Extract only the core contract parameters from simulation request
       // This avoids TypeScript issues with discriminated union types for transaction variants
@@ -529,9 +532,12 @@ export const useNorosi = () => {
         ...(maxFeePerGas && { maxFeePerGas }),
         ...(maxPriorityFeePerGas && { maxPriorityFeePerGas }),
       });
+      // The wallet answered: the mobile "Open MetaMask" card for this request is done.
+      dismissMetaMaskHandoff(handoff);
       logger.info('useNorosi', 'Transaction sent', { hash: txHash });
       return txHash;
     } catch (writeError) {
+      dismissMetaMaskHandoff(handoff);
       logTransactionError(writeError);
       // Issue #57: also attach decoded error on writeContract failures (a
       // signature that passes simulation can still expire by the time the
@@ -691,6 +697,8 @@ export const useNorosi = () => {
       maxPriorityFeePerGas: maxPriorityFeePerGas?.toString(),
     });
 
+    // The SDK launch that follows belongs to this write (mobile "Open MetaMask" card).
+    const handoff = beginMetaMaskRequest();
     try {
       // Extract only the core contract parameters from simulation request
       // This avoids TypeScript issues with discriminated union types for transaction variants
@@ -714,9 +722,12 @@ export const useNorosi = () => {
         ...(maxFeePerGas && { maxFeePerGas }),
         ...(maxPriorityFeePerGas && { maxPriorityFeePerGas }),
       });
+      // The wallet answered: the mobile "Open MetaMask" card for this request is done.
+      dismissMetaMaskHandoff(handoff);
       logger.info('useNorosi', 'Transaction sent', { hash: txHash });
       return txHash;
     } catch (writeError) {
+      dismissMetaMaskHandoff(handoff);
       logTransactionError(writeError);
       // Issue #57: parity with signedMint writeError path — attach decoded
       // error so an ExpiredSignature that slips past simulation but trips at
@@ -734,5 +745,9 @@ export const useNorosi = () => {
     isPending,
     error,
     hash,
+    // #349: lets useMintingLogic detach the stuck 'pending' mutation state
+    // after the watchdog settles an attempt (reset() never touches the
+    // in-flight wallet request — it only resets the observer to idle).
+    reset,
   };
 };

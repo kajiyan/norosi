@@ -1,0 +1,23 @@
+{
+  "skipToMain": "Skip to main content",
+  "header": {
+    "title": "History",
+    "tree": "Tree #{treeId}",
+    "aria": {
+      "index": "{index} of {max} max index in this tree"
+    }
+  },
+  "loading": "Loading tree history...",
+  "error": {
+    "title": "Failed to load tree history",
+    "body": "{detail}",
+    "retry": "Retry",
+    "aria": {
+      "retry": "Retry loading tree history (attempt {attempt})"
+    }
+  },
+  "empty": {
+    "title": "No tokens in this tree",
+    "body": "This tree doesn't have any tokens yet. Tokens will appear here once they are minted as part of this tree."
+  }
+}

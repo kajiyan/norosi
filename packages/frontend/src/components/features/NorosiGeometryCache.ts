@@ -31,21 +31,3 @@ export function getSharedPlaneGeometry(width: number, height: number): THREE.Pla
 
   return geometryCache.get(key)!;
 }
-
-/**
- * Clear all cached geometries.
- * Should be called when the application is unmounting or when memory needs to be freed.
- */
-export function clearGeometryCache(): void {
-  geometryCache.forEach((geometry) => {
-    geometry.dispose();
-  });
-  geometryCache.clear();
-}
-
-/**
- * Get the current cache size (number of cached geometries)
- */
-export function getGeometryCacheSize(): number {
-  return geometryCache.size;
-}

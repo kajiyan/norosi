@@ -8,12 +8,21 @@ import {
 } from '@/utils/norosiObservation';
 import { isValidWeatherColorIndex } from '@/config/gpsConfig';
 import { TOKEN_COLORS } from '@/utils/tokenColors';
-import { createConnectionLines, createGradientSegments } from '@/utils/mapDataTransform';
-import { createNFTConnectionLines } from '@/components/features/NFTConnectionLines';
+import {
+  createConnectionLines,
+  createGradientSegments,
+  createSignalPaths,
+} from '@/utils/mapDataTransform';
+import { isInTree } from '@/utils/treeSelection';
+import {
+  createNFTConnectionLines,
+  createSignalConnectionPaths,
+} from '@/components/features/NFTConnectionLines';
 import {
   createVisibilityRangeLayer,
   createSmokeReachLayer,
 } from '@/components/features/VisibilityRangeLayer';
+import { isSignalId } from '@/utils/signalId';
 
 interface GpsPosition {
   latitude: number;
@@ -29,12 +38,6 @@ interface UseMapLayersParams {
   selectedToken: ProcessedToken | null;
   gpsPosition: GpsPosition | null;
   weatherColorIndex: number | null;
-  /**
-   * Experiment #169: reference visualization (NFT connection lines) is C-only.
-   * When false (conditions A/B) the connection lines — and their upstream
-   * computation — are skipped entirely. Defaults to true (normal app).
-   */
-  showReferenceVisualization?: boolean;
 }
 
 /**
@@ -49,15 +52,13 @@ export function useMapLayers({
   selectedToken,
   gpsPosition,
   weatherColorIndex,
-  showReferenceVisualization = true,
 }: UseMapLayersParams) {
-  // Night mode detection
-  const isNight = isNightTime();
+  // Night by the sun at the observer (device clock until GPS is known)
+  const isNight = isNightTime(gpsPosition);
 
   // Calculate observer visibility with day/night awareness
   const visibilityRange = useMemo(
-    () => calculateObserverVisibility(weatherColorIndex),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => calculateObserverVisibility(weatherColorIndex, isNight),
     [weatherColorIndex, isNight],
   );
 
@@ -69,60 +70,62 @@ export function useMapLayers({
     return '#B2B2B2';
   }, [weatherColorIndex]);
 
-  // Step 1: Calculate connections - only depends on processedTokens.
-  // Experiment #169: in conditions A/B the reference network is hidden, so skip the
-  // (non-trivial) connection computation entirely upstream.
-  const allConnections = useMemo(
-    () => (showReferenceVisualization ? createConnectionLines(processedTokens) : []),
-    [processedTokens, showReferenceVisualization],
+  // Step 1: Calculate connections - only depends on processedTokens
+  const allConnections = useMemo(() => createConnectionLines(processedTokens), [processedTokens]);
+
+  // Step 2: Split the links. NFT links are solid gradient segments, computed once.
+  // Links to/from a temporary signal are dashed by the GPU (PathStyleExtension) in their
+  // own layer: their paths are computed once too, and a zoom change only moves the line
+  // width and the dash-to-width ratio, never the vertex buffers.
+  const [nftConnections, signalConnections] = useMemo(() => {
+    const withTree = allConnections.map((conn) => ({ ...conn, treeId: conn.sourceToken.treeId }));
+    const isSignal = (conn: (typeof withTree)[number]) =>
+      isSignalId(conn.sourceToken.id) || isSignalId(conn.targetToken.id);
+    return [withTree.filter((c) => !isSignal(c)), withTree.filter(isSignal)];
+  }, [allConnections]);
+  const nftSegments = useMemo(() => createGradientSegments(nftConnections, 24), [nftConnections]);
+
+  // Only the selected tree's links while a tree is selected
+  const treeFilter = selectedTreeId && selectedTreeTokenIds?.length ? selectedTreeId : null;
+  const nftData = useMemo(
+    () => (treeFilter ? nftSegments.filter((s) => s.treeId === treeFilter) : nftSegments),
+    [nftSegments, treeFilter],
+  );
+  // A temporary signal has no tree of its own: its link belongs to the selected tree when the
+  // NFT its chain is rooted at is in it, at any depth — so signal → signal links under that
+  // NFT show too.
+  const signalLinks = useMemo(() => {
+    if (!treeFilter) return signalConnections;
+    const inTree = new Set(selectedTreeTokenIds);
+    return signalConnections.filter(
+      (c) => isInTree(c.sourceToken, inTree) || isInTree(c.targetToken, inTree),
+    );
+  }, [signalConnections, treeFilter, selectedTreeTokenIds]);
+  // No lines below zoom 10, so no paths to build there either
+  const showLines = currentZoom >= 10;
+  const signalData = useMemo(
+    () => (showLines ? createSignalPaths(signalLinks) : []),
+    [signalLinks, showLines],
   );
 
-  // Step 2: Calculate gradient segments - only depends on connections
-  const allGradientSegments = useMemo(
-    () =>
-      createGradientSegments(
-        allConnections.map((conn) => ({
-          ...conn,
-          treeId: conn.sourceToken.treeId,
-        })),
-        24,
-      ),
-    [allConnections],
-  );
-
-  // Step 3: Create deck.gl LineLayer - depends on segments, zoom, and tree selection
+  // Step 3: Create the deck.gl layers - line width follows the zoom (the factories return
+  // null for no data)
   const connectionLayers = useMemo(() => {
-    if (!showReferenceVisualization || currentZoom < 10 || allGradientSegments.length === 0) {
-      return [];
-    }
-
-    if (selectedTreeId && selectedTreeTokenIds?.length) {
-      const treeSegments = allGradientSegments.filter((s) => s.treeId === selectedTreeId);
-      if (treeSegments.length > 0) {
-        const layer = createNFTConnectionLines({
-          gradientSegments: treeSegments,
-          zoom: currentZoom,
-          visible: true,
-          layerId: 'nft-connections-tree',
-        });
-        return layer ? [layer] : [];
-      }
-      return [];
-    }
-
-    const layer = createNFTConnectionLines({
-      gradientSegments: allGradientSegments,
-      zoom: currentZoom,
-      visible: true,
-    });
-    return layer ? [layer] : [];
-  }, [
-    allGradientSegments,
-    currentZoom,
-    selectedTreeId,
-    selectedTreeTokenIds,
-    showReferenceVisualization,
-  ]);
+    if (!showLines) return [];
+    const suffix = treeFilter ? '-tree' : '';
+    return [
+      createNFTConnectionLines({
+        gradientSegments: nftData,
+        zoom: currentZoom,
+        layerId: treeFilter ? 'nft-connections-tree' : 'nft-connection-lines',
+      }),
+      createSignalConnectionPaths({
+        paths: signalData,
+        zoom: currentZoom,
+        layerId: `signal-connection-lines${suffix}`,
+      }),
+    ].filter((l) => l !== null);
+  }, [nftData, signalData, currentZoom, showLines, treeFilter]);
 
   // Create observer visibility range layer
   const visibilityRangeLayer = useMemo(() => {
@@ -137,6 +140,8 @@ export function useMapLayers({
   // Create smoke reach circle for selected token only
   const smokeReachLayer = useMemo(() => {
     if (!selectedToken) return null;
+    // Smoke growth is sampled when the inputs change, not on a clock (pre-existing behavior).
+    // eslint-disable-next-line react-hooks/purity
     const now = Math.floor(Date.now() / 1000);
     const reach = calculateSmokeReach(processedTokenToSmokeReachInput(selectedToken), now);
     const tokenColor =

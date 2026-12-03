@@ -22,22 +22,12 @@ type TimedEvent = 'detail_view' | 'map_view' | 'ar_view' | 'network_view';
 export function useTimingTracker<K extends TimedEvent>(
   eventName: K,
   params?: Omit<NorosiEventMap[K], 'duration_sec'>,
-  options?: {
-    /**
-     * When false, the timer never starts and no event fires. Reactive: a false→true
-     * transition starts the timer (e.g. once an experiment condition resolves). Defaults
-     * to true. (Experiment #169: history `network_view` is suppressed in conditions A/B.)
-     */
-    enabled?: boolean;
-  },
 ) {
-  const enabled = options?.enabled ?? true;
   const startTimeRef = useRef<number | null>(null);
   const paramsRef = useRef(params);
   paramsRef.current = params;
 
   useEffect(() => {
-    if (!enabled) return;
     startTimeRef.current = performance.now();
 
     return () => {
@@ -52,9 +42,9 @@ export function useTimingTracker<K extends TimedEvent>(
             ...paramsRef.current,
           } as NorosiEventMap[K]);
         }
-        startTimeRef.current = null; // reset so an enabled-toggle re-run can't double-fire
+        startTimeRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled]); // start/stop on enabled transitions (mount/unmount when enabled stays true)
+  }, []); // mount/unmount only
 }

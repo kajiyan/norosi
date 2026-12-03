@@ -9,17 +9,9 @@
 export { tracker } from './tracker';
 export { EVENTS } from './constants';
 export { pushToDataLayer } from './gtm';
-export { startTimer, stopTimer, cancelTimer, isTimerRunning } from './timers';
-export {
-  getParticipantId,
-  getExperimentCondition,
-  isResearchMode,
-  clearParticipant,
-} from './participant';
 
 export type {
   NorosiEventMap,
-  TrackEvent,
   MintType,
   PageViewParams,
   WalletConnectedParams,

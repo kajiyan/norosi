@@ -1,15 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import Link from 'next/link';
+import { useTranslations } from 'next-intl';
+import { Link } from '@/i18n/navigation';
 import { cn } from '@/lib/cn';
 import { Fusen } from '@/components/features/Fusen';
 import { IconButton } from '@/components/ui/IconButton';
 import { BranchIcon, CloseIcon, EyesIcon } from '@/components/ui/Icons';
-import { buildItemUrl, buildHistoryUrl } from '@/lib/chain/tokenUrls';
+import { buildItemUrl } from '@/lib/chain/tokenUrls';
 import { SIGNAL_TTL_SECONDS } from '@/types';
 import type { ProcessedToken } from '@/types/mapTypes';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
+import { getBarClearance } from '@/constants/layout';
 
 /** Duration of fade animation in milliseconds */
 const FADE_DURATION_MS = 200;
@@ -38,7 +39,7 @@ const stopPropagation = (e: React.MouseEvent | React.PointerEvent) => {
  * NFTDetailPanel Component
  *
  * Displays selected NFT information in a Fusen component with a close button.
- * Positioned at the bottom center of the screen, above the tab bar.
+ * Positioned at the bottom center of the screen, above the floating bottom Bar.
  *
  * Features:
  * - Fade in/out animation using Tailwind CSS transitions
@@ -65,9 +66,8 @@ export function NFTDetailPanel({
   className,
   isSignal = false,
 }: NFTDetailPanelProps) {
-  // Experiment #169: tree history navigation is reference visualization (C-only).
-  const { showReferenceVisualization } = useExperimentCondition();
-
+  const t = useTranslations('Map.detail');
+  const tCommon = useTranslations('Common');
   // Track visibility state for animation
   const [isVisible, setIsVisible] = useState(false);
   // Cache the token during fade-out so content remains while animating
@@ -147,35 +147,43 @@ export function NFTDetailPanel({
   }
 
   // Format pageId: remaining time for signals, tree info for NFTs
-  let pageId: string;
+  let pageId: React.ReactNode;
   if (isSignal) {
     const expiresAt = displayToken.createdAtTimestamp + SIGNAL_TTL_SECONDS;
     const now = Math.floor(Date.now() / 1000);
     const remaining = expiresAt - now;
     if (remaining <= 0) {
-      pageId = 'Expired';
+      pageId = t('expired');
     } else {
       const hours = Math.floor(remaining / 3600);
       const minutes = Math.floor((remaining % 3600) / 60);
-      pageId = hours > 0 ? `${hours}h ${minutes}m remaining` : `${minutes}m remaining`;
+      pageId =
+        hours > 0 ? t('remainingHours', { hours, minutes }) : t('remainingMinutes', { minutes });
     }
   } else {
-    pageId = `Tree ${displayToken.treeId} - #${displayToken.numericTreeIndex} / 999`;
+    // The tree icon (as on the item page) stands in for the word; the note's link names it.
+    // Icons sit on the text's baseline, shifted so their centre meets the digits' centre
+    // (about 0.36em up): centring them in the 16px line box left them a little high.
+    pageId = (
+      <span>
+        <BranchIcon size={12} className="mr-1 inline-block align-[-0.14em]" />
+        {t('tree', { treeId: displayToken.treeId, index: displayToken.numericTreeIndex })}
+      </span>
+    );
   }
 
-  // Generate navigation URLs (OpenSea compliant format) from the configured deployment.
+  // Generate the item URL (OpenSea compliant format) from the configured deployment.
   const itemUrl = buildItemUrl(displayToken.tokenId);
-  const historyUrl = buildHistoryUrl(displayToken.treeId, displayToken.treeIndex);
 
   return (
     <div
       role="dialog"
-      aria-label={isSignal ? 'Signal detail panel' : 'NFT detail panel'}
+      aria-label={isSignal ? t('aria.signal') : t('aria.nft')}
       aria-modal="false"
       className={cn(
-        // Positioning: bottom center, 8px above Bar
-        // MapComponent container ends at Bar top, so bottom-[8px] = 8px above Bar
-        'absolute bottom-[8px] left-1/2 -translate-x-1/2 z-20',
+        // Positioning: bottom center, 8px above the Bar. The map runs full-bleed behind
+        // the floating Bar, so lift by its footprint (style.bottom below).
+        'absolute left-1/2 -translate-x-1/2 z-20',
         // Flex layout: vertical stack with items right-aligned
         'flex flex-col gap-2 items-end',
         // Animation: fade in/out with Tailwind transitions
@@ -183,51 +191,44 @@ export function NFTDetailPanel({
         isVisible ? 'opacity-100' : 'opacity-0 pointer-events-none',
         className,
       )}
+      style={{ bottom: getBarClearance(8) }}
       // Prevent interaction when hidden (inert handles focus, a11y, and pointer events)
       inert={!isVisible ? true : undefined}
       // Prevent clicks from propagating to map (which would close the panel)
       onClick={stopPropagation}
       onPointerDown={stopPropagation}
     >
-      {/* Navigation Buttons - hidden for signals (no detail/history pages) */}
-      {!isSignal && (
-        <div className="flex">
-          {/* #169: history (tree lineage) navigation is C-only. */}
-          {showReferenceVisualization && (
-            <IconButton
-              asChild
-              icon={<BranchIcon />}
-              variant="default"
-              size="md"
-              aria-label="View token lineage"
-              className="motion-safe:opacity-0 motion-safe:animate-[stagger-fade-in_0.3s_ease-out_0.1s_forwards]"
-            >
-              <Link href={historyUrl} />
-            </IconButton>
-          )}
-          <IconButton
-            asChild
-            icon={<EyesIcon />}
-            variant="default"
-            size="md"
-            aria-label="View details"
-            className="-ml-px motion-safe:opacity-0 motion-safe:animate-[stagger-fade-in_0.3s_ease-out_0.2s_forwards]"
-          >
-            <Link href={itemUrl} />
-          </IconButton>
-        </div>
-      )}
-
+      {/* No lineage (tree page) button: one way on from the map keeps the choice simple.
+          The note itself opens the detail page, which links on to the lineage. */}
       {/* Message Row - horizontal layout */}
       <div className="flex items-center">
-        {/* Fusen component for displaying token message */}
+        {/* Fusen component for displaying token message. For NFTs it links to the item page:
+            the link carries the whole name (message + tree position) and the note inside is
+            decorative, so assistive tech hears the message once and no live region sits inside
+            a link. (Named from content, the per-character grid would read as spaced letters.) */}
         {isSignal ? (
           <div className="block">
             <Fusen text={displayToken.message} pageId={pageId} autoScroll={true} size="default" />
           </div>
         ) : (
-          <Link href={itemUrl} className="block no-underline text-inherit">
-            <Fusen text={displayToken.message} pageId={pageId} autoScroll={true} size="default" />
+          <Link
+            href={itemUrl}
+            aria-label={t('aria.open', {
+              text: displayToken.message,
+              treeId: displayToken.treeId,
+              index: displayToken.numericTreeIndex,
+            })}
+            className="block no-underline text-inherit"
+          >
+            <Fusen
+              text={displayToken.message}
+              pageId={pageId}
+              // The eyes say the note opens the detail page (signals have none)
+              footerEnd={<EyesIcon size={14} className="inline-block align-[-0.22em]" />}
+              autoScroll={true}
+              size="default"
+              decorative
+            />
           </Link>
         )}
 
@@ -238,7 +239,7 @@ export function NFTDetailPanel({
           variant="white"
           size="lg"
           onClick={handleClose}
-          aria-label="Close"
+          aria-label={tCommon('close')}
           className="-ml-0.5"
         />
       </div>

@@ -1,3 +1,4 @@
+import { useTranslations } from 'next-intl';
 import React from 'react';
 import { cn } from '@/lib/cn';
 import type { WeatherCondition } from '@/lib/weatherTokens';
@@ -12,62 +13,45 @@ interface WeatherIconProps {
  * Icons are assigned to Unicode range U+E900 ~ U+E90C (13 icons)
  */
 const WEATHER_ICON_MAP: Record<WeatherCondition, string> = {
-  0: '\uE900', // Clear (晴れ)
-  1: '\uE901', // Partly Cloudy (やや曇り)
-  2: '\uE902', // Cloudy (曇り)
-  3: '\uE903', // Overcast (どんより曇り)
-  4: '\uE904', // Light Drizzle (霧雨)
-  5: '\uE905', // Light Rain (小雨)
+  0: '\uE900', // Clear Sky (快晴)
+  1: '\uE901', // Mainly Clear (おおむね晴れ)
+  2: '\uE902', // Partly Cloudy (晴れときどきくもり)
+  3: '\uE903', // Overcast (くもり)
+  4: '\uE904', // Drizzle (霧雨)
+  5: '\uE905', // Slight Rain (小雨)
   6: '\uE906', // Moderate Rain (雨)
-  7: '\uE907', // Rain (雨)
-  8: '\uE908', // Heavy Rain (大雨)
-  9: '\uE909', // Thunder (雷雨)
-  10: '\uE90A', // Heavy Thunder (激しい雷雨)
+  7: '\uE907', // Freezing Rain (雨氷)
+  8: '\uE908', // Heavy Rain (強い雨)
+  9: '\uE909', // Thunderstorm (雷雨)
+  10: '\uE90A', // Heavy Thunderstorm (激しい雷雨)
   11: '\uE90B', // Snow (雪)
   12: '\uE90C', // Fog (霧)
 } as const;
-
-/**
- * Get accessible label for weather condition
- */
-const getWeatherLabel = (weatherId: WeatherCondition): string => {
-  const labels: Record<WeatherCondition, string> = {
-    0: 'Clear',
-    1: 'Partly Cloudy',
-    2: 'Cloudy',
-    3: 'Overcast',
-    4: 'Light Drizzle',
-    5: 'Light Rain',
-    6: 'Moderate Rain',
-    7: 'Rain',
-    8: 'Heavy Rain',
-    9: 'Thunder',
-    10: 'Heavy Thunder',
-    11: 'Snow',
-    12: 'Fog',
-  };
-  return labels[weatherId];
-};
 
 /**
  * Weather icon component using Norosi icon font
  *
  * @example
  * ```tsx
- * <WeatherIcon weatherId={0} /> // Clear/Sunny
- * <WeatherIcon weatherId={7} className="text-blue-500" /> // Rain with custom color
+ * <WeatherIcon weatherId={0} /> // Clear Sky
+ * <WeatherIcon weatherId={6} className="text-blue-500" /> // Moderate Rain with custom color
  * ```
  */
 export const WeatherIcon: React.FC<WeatherIconProps> = React.memo(
   ({ weatherId = 0, className }) => {
     const icon = WEATHER_ICON_MAP[weatherId] || WEATHER_ICON_MAP[0];
-    const label = getWeatherLabel(weatherId);
+    const t = useTranslations('Common');
+    const label = t(`weather.${weatherId}`);
 
     return (
       <span
+        // leading-none goes last: tailwind-merge drops it for a caller's text-[size] (font size
+        // and leading conflict), and the line box then grows to the inherited 1.5em (66px for the
+        // info dialog's 44px glyph) — while the -0.075em nudge assumes a 1em box.
         className={cn(
-          'font-norosi text-[1.5rem] leading-none inline-block -translate-y-[0.075em]',
+          'font-norosi text-[1.5rem] inline-block -translate-y-[0.075em]',
           className,
+          'leading-none',
         )}
         aria-label={label}
         role="img"

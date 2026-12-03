@@ -1,5 +1,6 @@
 'use client';
 
+import { useLocale } from 'next-intl';
 import React, { memo } from 'react';
 import { Token } from '@/types';
 import { WeatherIcon } from '@/components/ui/WeatherIcon';
@@ -22,7 +23,8 @@ interface ItemDetailMetadataProps {
 const ItemDetailMetadataComponent: React.FC<ItemDetailMetadataProps> = ({ token }) => {
   const colorIndex = parseColorIndex(token.colorIndex);
   const showWeatherIcon = colorIndex >= 0 && colorIndex <= 12;
-  const formattedDate = formatFullDate(token.createdAt);
+  const locale = useLocale();
+  const formattedDate = formatFullDate(token.createdAt, locale);
   const ownerAddress = token.owner?.address || '';
 
   return (

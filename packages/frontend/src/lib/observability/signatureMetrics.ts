@@ -6,7 +6,7 @@
  * for CloudWatch to extract a custom metric (no PutMetricData, no IAM grant,
  * zero added latency). See `emfMetrics.ts` for the AWS-side pickup.
  *
- * Namespace `NOROSI/Signature`. THREE metrics, two dimension shapes:
+ * Namespace `NOROSI/Signature`. FOUR metrics, two dimension shapes:
  *   - `WarmKeyMismatch403`  Dimensions `[['Stage']]`          — security-critical:
  *       the address from `SIGNER_PRIVATE_KEY` no longer equals the on-chain
  *       `authorizedSigner()` (every mint 403s). **PROD-ALARMED (page).**
@@ -14,6 +14,10 @@
  *       verification ran and passed. Ongoing positive-liveness counter (the
  *       positive half of the #155 removal gate; the pre-#151 owner() fallback
  *       shim + its `SignerOwnerFallback` metric were removed in #155).
+ *   - `LookupUnavailable503` Dimensions `[['Stage']]`         — a mint refused
+ *       because the weather or the elevation could not be fetched (PR #440: no
+ *       stand-in is signed any more, so an Open-Meteo / GSI outage shows up only
+ *       as failed mints). **PROD-ALARMED (notify).**
  *   - `SignatureReject`     Dimensions `[['Stage','Reason']]` — every routine
  *       non-rate-limit reject (401 / 403 / 400). NOT alarmed; Logs-Insights
  *       forensics only. Rate-limit 429/503 impact belongs to `NOROSI/RateLimit`.
@@ -55,7 +59,7 @@ function classifyRejectReason(raw: SignatureRejectReason): SignatureRejectReason
 }
 
 /**
- * Shared emitter for the two single-dimension (`[['Stage']]`) Count metrics.
+ * Shared emitter for the three single-dimension (`[['Stage']]`) Count metrics.
  * Kept intra-module (NOT the cross-file `emfPayload` helper deferred to #153
  * Phase 4 P3) so this file has one copy of the `_aws` boilerplate, not two.
  */
@@ -93,6 +97,16 @@ function emitStageCount(
  */
 export function emitWarmKeyMismatch403(meta: { requestId: string }): void {
   emitStageCount('WarmKeyMismatch403', 'error', meta.requestId);
+}
+
+/**
+ * Emit a mint refused (HTTP 503, nothing signed) because the weather or the elevation could not be
+ * fetched — before the lookups (the weather breaker is open and the cell has no fresh answer) or
+ * after them, including lookups the route's budget cut short (a hung provider). Not for the 503
+ * sent before the lookups when too little of the budget is left: that is the server's slowness.
+ */
+export function emitLookupUnavailable503(meta: { requestId: string }): void {
+  emitStageCount('LookupUnavailable503', 'warn', meta.requestId);
 }
 
 /**

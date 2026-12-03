@@ -36,12 +36,3 @@ export function validateElevationData(elevation: number): ElevationValidationRes
     warnings,
   };
 }
-
-export function isValidElevationRange(elevation: number): boolean {
-  return elevation >= -1000 && elevation <= 9000;
-}
-
-export function sanitizeElevation(elevation: number): number {
-  const result = validateElevationData(elevation);
-  return result.sanitized;
-}

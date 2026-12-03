@@ -1,0 +1,28 @@
+{
+  "site": {
+    "title": "NOROSI",
+    "description": "Light smoke signals on a shared world map. Leave your words where you stand, relay the signals you can see, and grow art together in NOROSI.",
+    "twitterDescription": "Light smoke signals on a shared world map and grow art together."
+  },
+  "collection": {
+    "title": "Collection",
+    "description": "Browse your NOROSI NFT collection. View minted locations and their network connections."
+  },
+  "collectionAddress": {
+    "title": "Collection — {address}",
+    "description": "Explore NOROSI NFTs owned by {address}.",
+    "ogTitle": "{address}'s NOROSI Collection"
+  },
+  "item": {
+    "title": "Token {tokenId}",
+    "description": "NOROSI NFT {tokenId} — coordinates, elevation, generation, and network references on-chain."
+  },
+  "history": {
+    "title": "Reference Tree {treeId}",
+    "description": "Explore the reference lineage and network graph of NOROSI token tree {treeId}."
+  },
+  "privacy": {
+    "title": "Privacy Policy",
+    "description": "NOROSI Privacy Policy: how the production service handles location, wallet, blockchain, analytics, and related data."
+  }
+}

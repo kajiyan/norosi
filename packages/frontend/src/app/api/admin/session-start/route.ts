@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createPublicClient, http } from 'viem';
-import { polygonAmoy } from 'viem/chains';
+import { polygonAmoyChain } from '@/lib/chain/chainUtils';
 import { CutoffRevisionConflictError, setNftMapCutoff } from '@/lib/dynamodb/configStore';
 import { getClientId } from '@/lib/rateLimit';
 import { checkRateLimitPolicy } from '@/lib/rateLimit/policies.server';
@@ -21,7 +21,7 @@ const RPC_TIMEOUT_MS = 5_000;
 // env-derived NEXT_PUBLIC_CHAIN_ID. If the stg config ever drifted (e.g. to Polygon/Sepolia),
 // an env-derived comparison would trust that chain's clock; a fixed 80002 keeps the cutoff
 // bound to Amoy independently. Used for both the viem chain and the actual-chain comparison.
-const SESSION_CHAIN_ID = polygonAmoy.id;
+const SESSION_CHAIN_ID = polygonAmoyChain.id;
 
 /**
  * AWS SDK service / throttling / network errors (and a missing table env) are
@@ -118,7 +118,7 @@ export async function POST(request: NextRequest) {
     const rpcUrl = process.env.RPC_URL;
     if (!rpcUrl) throw new Error('RPC_URL is not set');
     const client = createPublicClient({
-      chain: polygonAmoy,
+      chain: polygonAmoyChain,
       transport: http(rpcUrl, { timeout: RPC_TIMEOUT_MS, retryCount: 0 }),
     });
     const actualChainId = await client.getChainId();

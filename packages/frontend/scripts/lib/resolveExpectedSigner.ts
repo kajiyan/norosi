@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BaseError, ContractFunctionZeroDataError, createPublicClient, http } from 'viem';
-import { polygon } from 'viem/chains';
+import { polygonChain } from '../../src/lib/chain/chainUtils';
 import type { SignerResolution } from '../../src/lib/config/envFieldSchemas';
 
 /**
@@ -58,7 +58,7 @@ async function readOnChainSigner(contract: `0x${string}`, rpcUrl: string): Promi
   // no owner() fallback. Failures propagate to the caller, which classifies a
   // ZeroDataError as functionMissing (hard preflight failure) and degrades
   // only TRANSIENT errors to { onChain: null, rpcError } → manifest reference.
-  const client = createPublicClient({ chain: polygon, transport: http(rpcUrl) });
+  const client = createPublicClient({ chain: polygonChain, transport: http(rpcUrl) });
   return (await client.readContract({
     address: contract,
     abi: AUTHORIZED_SIGNER_ABI,

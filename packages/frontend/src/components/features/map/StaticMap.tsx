@@ -1,15 +1,14 @@
 'use client';
 
 import React, { useEffect, useState, useMemo, memo, useRef } from 'react';
+import { useTranslations } from 'next-intl';
 import { useMapCapture } from './useMapCapture';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { isAbortError } from './rasterCapture';
 import {
   MAP_CONFIG,
-  ERROR_MESSAGES,
   calculateAspectRatioHeight,
   createContainerStyles,
-  createMapAltText,
   effectivePixelRatio,
   generateCacheKey,
   isValidAspectRatio,
@@ -51,6 +50,7 @@ const StaticMap: React.FC<StaticMapProps> = memo(
     onLoad,
     onError,
   }) => {
+    const t = useTranslations('Map.staticMap');
     const { captureMap, isReady } = useMapCapture();
     const [state, setState] = useState<MapImageState>({ status: 'idle' });
     const [isVisible, setIsVisible] = useState(false);
@@ -71,7 +71,7 @@ const StaticMap: React.FC<StaticMapProps> = memo(
       [aspectRatio, height, className],
     );
 
-    const altText = useMemo(() => createMapAltText(center, zoom), [center, zoom]);
+    const altText = t('alt', { lat: center[1], lng: center[0], zoom });
 
     // Read the effective DPR once for this instance; pass it through so the provider
     // never re-reads it (single source → StaticMap's key matches the provider's cache key).
@@ -214,9 +214,11 @@ const StaticMap: React.FC<StaticMapProps> = memo(
         {showError ? (
           <div
             className="absolute inset-0 flex items-center justify-center bg-red-50 border border-red-200"
-            title={state.status === 'error' ? state.error.message : undefined}
+            // The capture error is technical English (often with a tile URL): kept for
+            // debugging in the DOM, not shown to users as a hover title.
+            data-error={state.status === 'error' ? state.error.message : undefined}
           >
-            <div className="text-red-500">{ERROR_MESSAGES.FAILED_TO_LOAD_MAP}</div>
+            <div className="px-2 text-center text-red-500">{t('loadFailed')}</div>
           </div>
         ) : (
           <>

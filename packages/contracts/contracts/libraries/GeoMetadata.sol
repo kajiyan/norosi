@@ -4,12 +4,28 @@ pragma solidity ^0.8.24;
 import "@openzeppelin/contracts/utils/Strings.sol";
 import "@openzeppelin/contracts/utils/Base64.sol";
 import "../interfaces/IGeoMetadata.sol";
+import "../interfaces/IFumi.sol";
 
 /// @title GeoMetadata
-/// @notice Enhanced metadata formatting for GeoRelationalNFT with gas optimizations and richer content
-/// @dev Provides coordinate formatting, attribute generation, and rarity calculation
+/// @notice The renderer behind GeoRelationalNFT.tokenURI / contractURI: builds the whole
+///         metadata JSON (description, attributes) and embeds the Fumi SVG
+/// @dev GeoRelationalNFT passes raw token state (`TokenView`) and returns this contract's
+///      output verbatim. The owner can point the NFT at a different IGeoMetadata until
+///      `lockRenderer()` — so everything presentational lives here, not in the token.
 /// @author GeoRelationalNFT Team
 contract GeoMetadata is IGeoMetadata {
+    /// @notice Thrown when the Fumi (SVG) contract address is zero
+    error ZeroAddressNotAllowed();
+
+    /// @notice SVG generator
+    IFumi public immutable fumi;
+
+    /// @param fumi_ Address of the Fumi contract that draws the token SVG
+    constructor(address fumi_) {
+        if (fumi_ == address(0)) revert ZeroAddressNotAllowed();
+        fumi = IFumi(fumi_);
+    }
+
     // ============================================
     // CONSTANTS: Precision & Conversion
     // ============================================
@@ -30,9 +46,6 @@ contract GeoMetadata is IGeoMetadata {
     // CONSTANTS: Elevation Thresholds (meters)
     // ============================================
 
-    /// @dev Deep ocean threshold (-1000m and below)
-    int256 private constant DEEP_OCEAN_THRESHOLD = -1000;
-
     /// @dev Sea level reference point
     int256 private constant SEA_LEVEL = 0;
 
@@ -45,82 +58,9 @@ contract GeoMetadata is IGeoMetadata {
     /// @dev Mountain threshold (2000-5000m)
     int256 private constant MOUNTAIN_THRESHOLD = 5000;
 
-    /// @dev Extreme elevation threshold for special scoring
-    int256 private constant EXTREME_HIGH_ELEVATION = 8000; // Near Everest
-    int256 private constant EXTREME_LOW_ELEVATION = -10000; // Near Mariana Trench
-
-    // ============================================
-    // CONSTANTS: Distance Thresholds (kilometers)
-    // ============================================
-
-    /// @dev Ultra-long distance threshold (3,000+ km) - intercontinental
-    uint256 private constant ULTRA_DISTANCE_THRESHOLD = 3000;
-
-    /// @dev Long distance threshold (2,000-3,000 km) - cross-country
-    uint256 private constant LONG_DISTANCE_THRESHOLD = 2000;
-
-    /// @dev Medium distance threshold (1,000-2,000 km) - regional
-    uint256 private constant MEDIUM_DISTANCE_THRESHOLD = 1000;
-
-    /// @dev Short distance threshold (500-1,000 km) - inter-city
-    uint256 private constant SHORT_DISTANCE_THRESHOLD = 500;
-
-    // ============================================
-    // CONSTANTS: Network Thresholds (Unique Referrer-based)
-    // ============================================
-
-    /// @dev Legendary unique referrer threshold (50+ users) - maximum score
-    uint256 private constant LEGENDARY_UNIQUE_REFS = 50;
-
-    /// @dev Elite unique referrer threshold (20-49 users) - very high score
-    uint256 private constant ELITE_UNIQUE_REFS = 20;
-
-    /// @dev High unique referrer threshold (10-19 users) - high score
-    uint256 private constant HIGH_UNIQUE_REFS = 10;
-
-    /// @dev Medium unique referrer threshold (5-9 users) - medium score
-    uint256 private constant MEDIUM_UNIQUE_REFS = 5;
-
-    /// @dev Low unique referrer threshold (2-4 users) - early reward
-    uint256 private constant LOW_UNIQUE_REFS = 2;
-
-    // ============================================
-    // CONSTANTS: Diversity Bonus Thresholds
-    // ============================================
-
-    /// @dev High diversity ratio threshold (80%+ unique referrers)
-    uint256 private constant HIGH_DIVERSITY_RATIO = 80;
-
-    /// @dev Medium diversity ratio threshold (50%+ unique referrers)
-    uint256 private constant MEDIUM_DIVERSITY_RATIO = 50;
-
-    /// @dev High generation threshold (50+ generations) - ancient lineage
-    uint256 private constant HIGH_GEN_THRESHOLD = 50;
-
-    // ============================================
-    // CONSTANTS: Rarity Score Thresholds
-    // ============================================
-
-    /// @dev Mythic rarity minimum score (10+ points)
-    uint256 private constant MYTHIC_SCORE_THRESHOLD = 10;
-
-    /// @dev Legendary rarity minimum score (8-9 points)
-    uint256 private constant LEGENDARY_SCORE_THRESHOLD = 8;
-
-    /// @dev Epic rarity minimum score (5-7 points)
-    uint256 private constant EPIC_SCORE_THRESHOLD = 5;
-
-    /// @dev Rare rarity minimum score (3-4 points)
-    uint256 private constant RARE_SCORE_THRESHOLD = 3;
-
-    // Common: 0-2 points (no threshold needed)
-
     // ============================================
     // CONSTANTS: Geographic References
     // ============================================
-
-    /// @dev Pole latitude threshold (≥85° or ≤-85° considered polar)
-    int256 private constant POLE_LATITUDE_THRESHOLD = 85_000000;
 
     /// @dev Tropical zone latitude threshold (±23.5°)
     int256 private constant TROPICAL_ZONE_THRESHOLD = 23_500000;
@@ -133,35 +73,64 @@ contract GeoMetadata is IGeoMetadata {
     // ============================================
 
     /// @inheritdoc IGeoMetadata
-    /// @dev Generates compact description format for gas efficiency
-    /// @dev Format: "35.6789N,138.7274E 3776m G1 1r 0k"
-    function buildDescription(TokenMetadataParams calldata params) external pure override returns (string memory) {
-        return _buildCompactDescription(params);
+    /// @dev JSON fields: name, description, external_url, background_color, image and
+    ///      attributes. The message only ever reaches the SVG, never the JSON; Fumi
+    ///      lays it out on its grid and makes it safe to embed, so it is passed as stored.
+    function tokenURI(TokenView calldata v) external view override returns (string memory) {
+        string memory svg = fumi.tokenSVG(
+            IFumi.TokenSVGParams({
+                tokenId: v.tokenId,
+                colorIndex: v.colorIndex,
+                referenceColorIndex: v.referenceColorIndex,
+                totalDistance: v.totalDistance,
+                createdTimestamp: v.createdTimestamp,
+                message: v.message,
+                generation: v.generation,
+                treeIndex: v.treeIndex,
+                refCountValue: v.refCount,
+                parentRefCount: v.parentRefCount,
+                tree: v.tree
+            })
+        );
+
+        string memory tokenIdStr = Strings.toString(v.tokenId);
+        // solhint-disable quotes
+        bytes memory json = abi.encodePacked(
+            '{"name":"NOROSI #',
+            tokenIdStr,
+            '","description":"',
+            _buildCompactDescription(v),
+            '","external_url":"https://norosi.xyz/item/',
+            // Network slug: "polygon" on chain 137 (Polygon mainnet), "amoy" on any other chain.
+            block.chainid == 137 ? "polygon" : "amoy",
+            "/",
+            Strings.toHexString(uint160(v.nft), 20),
+            "/",
+            tokenIdStr,
+            '","background_color":"FFFFFF","image":"data:image/svg+xml;base64,',
+            Base64.encode(bytes(svg)),
+            '","attributes":[',
+            _buildAttributes(v),
+            "]}"
+        );
+        // solhint-enable quotes
+
+        return string(abi.encodePacked("data:application/json;base64,", Base64.encode(json)));
     }
 
-    /// @inheritdoc IGeoMetadata
-    /// @dev Builds OpenSea-compatible attributes array with enhanced metadata
-    function buildAttributes(TokenMetadataParams calldata params) external pure override returns (string memory) {
-        // Pre-calculate meters/kilometers for reuse
-        int256 metersElevation = params.elevation / int256(ELEVATION_PRECISION);
+    /// @dev Builds the OpenSea-compatible attributes array. Every attribute states something
+    ///      recorded or drawn: where, how far, how many relays, the weather, and how many waves
+    ///      of its own smoke the image shows. There is deliberately no rarity tier — a signal is
+    ///      not "common" or "rare". What grows with its connections is the smoke, and `Waves`
+    ///      is the number Fumi itself draws.
+    function _buildAttributes(TokenView calldata params) internal view returns (string memory) {
         uint256 kilometersDistance = params.totalDistance / METERS_TO_KM;
-
-        // Calculate rarity once (using unique referrer count for scoring)
-        uint256 rarityScore = _calculateRarityScore(
-            metersElevation,
-            kilometersDistance,
-            params.refCount,
-            params.uniqueRefCount,
-            params.generation,
-            params.latitude
-        );
-        string memory rarityTier = _scoreToTier(rarityScore);
 
         // Build attributes using optimized concatenation
         return
             string(
                 abi.encodePacked(
-                    _buildCoreAttributes(params.latitude, params.longitude, metersElevation),
+                    _buildCoreAttributes(params.latitude, params.longitude, params.elevation),
                     ",",
                     _buildNetworkAttributes(
                         params.generation,
@@ -171,21 +140,21 @@ contract GeoMetadata is IGeoMetadata {
                         params.parentRefCount
                     ),
                     ",",
-                    _buildGeographicAttributes(params.latitude, metersElevation),
+                    _buildGeographicAttributes(params.latitude, params.elevation),
                     ",",
-                    _buildRarityAttribute(rarityTier)
+                    _buildSmokeAttributes(params.refCount, params.colorIndex)
                 )
             );
     }
 
     /// @inheritdoc IGeoMetadata
     /// @dev Generates collection-level metadata for OpenSea (ERC-7572)
-    /// @dev Royalties intentionally omitted from contractURI; Royalty Registry setup tracked in #186
-    function buildContractURI() external pure override returns (string memory) {
+    /// @dev Royalties are intentionally omitted; handled via ERC-2981 / the Royalty Registry
+    function contractURI() external pure override returns (string memory) {
         /* solhint-disable quotes, max-line-length */
         bytes memory json = abi.encodePacked(
             '{"name":"NOROSI",',
-            '"description":"A global network of geo-location NFTs. Each token marks a unique coordinate on Earth, forming chains of exploration and discovery across the world.",',
+            unicode'"description":"NOROSI (狼煙) is a smoke signal for the present day. A few words are raised from the place where you stand, coloured by that day\'s weather. Only someone near enough to see the smoke can relay it onward, and each relay carries the colour of the signal it answers. Today a message reaches anyone, anywhere, at once. These travel only as far as people carry them. Place, words, weather and every relay are recorded on-chain, and the image is drawn by the contract itself.",',
             '"image":"https://norosi.xyz/collection.png",',
             '"banner_image":"https://norosi.xyz/banner.png",',
             '"featured_image":"https://norosi.xyz/featured.png",',
@@ -200,11 +169,12 @@ contract GeoMetadata is IGeoMetadata {
     // INTERNAL: Description Builders
     // ============================================
 
-    /// @dev Builds compact description format (current default)
-    /// @dev Format: "lat,lon elevM [Ggen] [refsR distK]"
+    /// @dev Builds compact description format
+    /// @dev Format: "<lat>,<lon> <elevation>m[ G<generation>][ <refCount>r <distance>km]",
+    ///      e.g. "35.6789N,139.7454E 40m G2 3r 12.5km"
     /// @param params Token metadata parameters
     /// @return Compact description string
-    function _buildCompactDescription(TokenMetadataParams calldata params) internal pure returns (string memory) {
+    function _buildCompactDescription(TokenView calldata params) internal pure returns (string memory) {
         bytes memory desc = abi.encodePacked(
             _formatCoordinate(params.latitude, true),
             ",",
@@ -241,12 +211,12 @@ contract GeoMetadata is IGeoMetadata {
     /// @dev Builds core geographic attributes (Lat, Lon, Elevation)
     /// @param latitude Latitude in millionths of degree
     /// @param longitude Longitude in millionths of degree
-    /// @param metersElevation Pre-calculated elevation in meters
+    /// @param elevation Elevation as stored (ten-thousandths of a metre)
     /// @return JSON string of core attributes
     function _buildCoreAttributes(
         int256 latitude,
         int256 longitude,
-        int256 metersElevation
+        int256 elevation
     ) internal pure returns (bytes memory) {
         // solhint-disable quotes
         return
@@ -256,7 +226,7 @@ contract GeoMetadata is IGeoMetadata {
                 '"},{"trait_type":"Lon","value":"',
                 _formatCoordinate(longitude, false),
                 '"},{"display_type":"number","trait_type":"Elev(m)","value":',
-                _elevationToMeters(metersElevation * int256(ELEVATION_PRECISION)),
+                _elevationToMeters(elevation),
                 ',"max_value":8849}'
             );
         // solhint-enable quotes
@@ -296,16 +266,16 @@ contract GeoMetadata is IGeoMetadata {
 
     /// @dev Builds geographic classification attributes (Hemisphere, Terrain, Climate)
     /// @param latitude Latitude in millionths of degree
-    /// @param metersElevation Pre-calculated elevation in meters
+    /// @param elevation Elevation as stored (ten-thousandths of a metre)
     /// @return JSON string of geographic attributes
-    function _buildGeographicAttributes(int256 latitude, int256 metersElevation) internal pure returns (bytes memory) {
+    function _buildGeographicAttributes(int256 latitude, int256 elevation) internal pure returns (bytes memory) {
         // solhint-disable quotes
         return
             abi.encodePacked(
                 '{"trait_type":"Hemisphere","value":"',
                 latitude >= 0 ? "Northern" : "Southern",
                 '"},{"trait_type":"Terrain","value":"',
-                _getTerrainType(metersElevation),
+                _getTerrainType(elevation),
                 '"},{"trait_type":"Climate","value":"',
                 _getClimateZone(latitude),
                 '"}'
@@ -313,12 +283,49 @@ contract GeoMetadata is IGeoMetadata {
         // solhint-enable quotes
     }
 
-    /// @dev Builds rarity attribute
-    /// @param rarityTier Pre-calculated rarity tier
-    /// @return JSON string of rarity attribute
-    function _buildRarityAttribute(string memory rarityTier) internal pure returns (bytes memory) {
-        // solhint-disable-next-line quotes
-        return abi.encodePacked('{"trait_type":"Rarity","value":"', rarityTier, '"}');
+    /// @dev Builds the attributes that describe the smoke: how many waves of its own smoke the
+    ///      image shows for this token, and the weather that gave it its colour.
+    ///      `Waves` is asked of Fumi (`ownWaveCount`), the contract that draws them, so the
+    ///      attribute cannot disagree with the picture. A token without a recorded weather
+    ///      (colour 13) has its smoke and its Waves like any other; it only lacks Weather.
+    /// @param refCount   Number of relays that answered this token (decides the wave count)
+    /// @param colorIndex Weather index 0–12, or 13 when no weather was recorded
+    /// @return JSON string of the Waves attribute, followed by Weather when there is one
+    function _buildSmokeAttributes(uint256 refCount, uint256 colorIndex) internal view returns (bytes memory) {
+        // solhint-disable quotes
+        bytes memory waves = abi.encodePacked(
+            '{"display_type":"number","trait_type":"Waves","value":',
+            Strings.toString(fumi.ownWaveCount(refCount)),
+            "}"
+        );
+        string memory weather = _weatherName(colorIndex);
+        if (bytes(weather).length == 0) return waves;
+        return abi.encodePacked(waves, ',{"trait_type":"Weather","value":"', weather, '"}');
+        // solhint-enable quotes
+    }
+
+    /// @dev English name of the weather behind a colour index. Indices 0–12 group the WMO
+    ///      weather codes reported for the place at mint time and are named for what those
+    ///      codes mean in practice: 10 is "Heavy Thunderstorm", not WMO's "with hail", as its
+    ///      codes mostly mean a strong thunderstorm. 13 means "no weather recorded" and has no
+    ///      name. The index is attested at mint by GeoRelationalNFT's authorized signer or
+    ///      owner; this contract cannot tell an observed weather from a stand-in and names
+    ///      every index 0–12 whatever its source.
+    function _weatherName(uint256 colorIndex) internal pure returns (string memory) {
+        if (colorIndex == 0) return "Clear Sky";
+        if (colorIndex == 1) return "Mainly Clear";
+        if (colorIndex == 2) return "Partly Cloudy";
+        if (colorIndex == 3) return "Overcast";
+        if (colorIndex == 4) return "Drizzle";
+        if (colorIndex == 5) return "Slight Rain";
+        if (colorIndex == 6) return "Moderate Rain";
+        if (colorIndex == 7) return "Freezing Rain";
+        if (colorIndex == 8) return "Heavy Rain";
+        if (colorIndex == 9) return "Thunderstorm";
+        if (colorIndex == 10) return "Heavy Thunderstorm";
+        if (colorIndex == 11) return "Snow";
+        if (colorIndex == 12) return "Fog";
+        return "";
     }
 
     // ============================================
@@ -361,105 +368,22 @@ contract GeoMetadata is IGeoMetadata {
     // INTERNAL: Numeric Conversion
     // ============================================
 
-    /// @dev Converts elevation to meters string with sign handling
+    /// @dev Whole metres, rounded DOWN on both sides of zero: 3776.9 m is 3776, -0.4 m is -1.
+    ///      The one place an elevation is cut to metres, so the number shown (Elev(m), the
+    ///      description) and the terrain label cannot disagree — a token below sea level
+    ///      always shows a negative elevation. (Solidity's `/` rounds toward zero, which
+    ///      would show -0.4 m as 0.)
+    /// @param elevation Elevation as stored (ten-thousandths of a metre)
+    function _wholeMeters(int256 elevation) internal pure returns (int256 meters) {
+        meters = elevation / int256(ELEVATION_PRECISION);
+        if (elevation % int256(ELEVATION_PRECISION) < 0) --meters;
+    }
+
+    /// @dev Converts elevation to a whole-metres string, signed
     /// @param elevation Elevation in ten-thousandths of meter
-    /// @return Elevation string in meters (e.g., "3776" or "-2500")
+    /// @return Elevation string in whole meters (e.g., "3776" or "-2500"), see `_wholeMeters`
     function _elevationToMeters(int256 elevation) internal pure returns (string memory) {
-        int256 meters = elevation / int256(ELEVATION_PRECISION);
-        if (meters < 0) {
-            return string(abi.encodePacked("-", Strings.toString(uint256(-meters))));
-        }
-        return Strings.toString(uint256(meters));
-    }
-
-    // ============================================
-    // INTERNAL: Rarity Calculation (Enhanced)
-    // ============================================
-
-    /// @dev Calculates comprehensive rarity score (0-17 points)
-    /// Rebalanced: Distance (travel) > Unique Referrers (community diversity) > Geography
-    /// @param metersElevation Elevation in meters
-    /// @param kilometersDistance Total distance in kilometers
-    /// @param refCount Total number of references
-    /// @param uniqueRefCount Number of unique referrers
-    /// @param generation Generation number
-    /// @param latitude Latitude for special location detection
-    /// @return score Total rarity score
-    function _calculateRarityScore(
-        int256 metersElevation,
-        uint256 kilometersDistance,
-        uint256 refCount,
-        uint256 uniqueRefCount,
-        uint256 generation,
-        int256 latitude
-    ) internal pure returns (uint256 score) {
-        // Elevation scoring (0-2 points)
-        if (metersElevation > MOUNTAIN_THRESHOLD || metersElevation < DEEP_OCEAN_THRESHOLD) {
-            score += 2; // Mountains (>5000m) or Deep Ocean (<-1000m)
-        } else if (metersElevation > HIGHLAND_THRESHOLD || metersElevation < -500) {
-            score += 1; // Highlands (>2000m) or Shallow Ocean
-        }
-
-        // Extreme elevation bonus (0-1 point)
-        if (metersElevation >= EXTREME_HIGH_ELEVATION || metersElevation <= EXTREME_LOW_ELEVATION) {
-            score += 1; // Everest-class (≥8000m) or Mariana-class (≤-10000m)
-        }
-
-        // Distance scoring (0-6 points) - HIGHEST PRIORITY
-        if (kilometersDistance > ULTRA_DISTANCE_THRESHOLD) {
-            score += 6; // > 3,000km (intercontinental)
-        } else if (kilometersDistance > LONG_DISTANCE_THRESHOLD) {
-            score += 5; // > 2,000km (cross-country)
-        } else if (kilometersDistance > MEDIUM_DISTANCE_THRESHOLD) {
-            score += 4; // > 1,000km (regional)
-        } else if (kilometersDistance > SHORT_DISTANCE_THRESHOLD) {
-            score += 2; // > 500km (inter-city)
-        }
-
-        // Unique referrer count scoring (0-4 points) - based on unique users, not raw count
-        if (uniqueRefCount >= LEGENDARY_UNIQUE_REFS) {
-            score += 4; // ≥ 50 unique users (legendary)
-        } else if (uniqueRefCount >= ELITE_UNIQUE_REFS) {
-            score += 3; // ≥ 20 unique users (elite)
-        } else if (uniqueRefCount >= HIGH_UNIQUE_REFS) {
-            score += 2; // ≥ 10 unique users (high)
-        } else if (uniqueRefCount >= MEDIUM_UNIQUE_REFS) {
-            score += 1; // ≥ 5 unique users (medium)
-        } else if (uniqueRefCount >= LOW_UNIQUE_REFS) {
-            score += 1; // ≥ 2 unique users (early reward)
-        }
-
-        // Diversity bonus (0-2 points) - rewards diverse community over single-user spam
-        if (refCount > 0) {
-            uint256 diversityRatio = (uniqueRefCount * 100) / refCount;
-            if (diversityRatio >= HIGH_DIVERSITY_RATIO) {
-                score += 2; // 80%+ of references from unique users
-            } else if (diversityRatio >= MEDIUM_DIVERSITY_RATIO) {
-                score += 1; // 50%+ of references from unique users
-            }
-        }
-
-        // Generation scoring (0-1 point)
-        if (generation >= HIGH_GEN_THRESHOLD) {
-            score += 1; // ≥ 50 generations (ancient lineage)
-        }
-
-        // Special location bonuses (0-2 points)
-        if (_isAtPole(latitude)) score += 1; // Polar regions
-        if (generation == 0) score += 1; // Genesis bonus
-
-        return score;
-    }
-
-    /// @dev Converts rarity score to tier name
-    /// @param score Total rarity score
-    /// @return Tier abbreviation (MTH, LGD, EPC, RARE, CMN)
-    function _scoreToTier(uint256 score) internal pure returns (string memory) {
-        if (score >= MYTHIC_SCORE_THRESHOLD) return "MTH";
-        if (score >= LEGENDARY_SCORE_THRESHOLD) return "LGD";
-        if (score >= EPIC_SCORE_THRESHOLD) return "EPC";
-        if (score >= RARE_SCORE_THRESHOLD) return "RARE";
-        return "CMN";
+        return Strings.toStringSigned(_wholeMeters(elevation));
     }
 
     // ============================================
@@ -467,11 +391,14 @@ contract GeoMetadata is IGeoMetadata {
     // ============================================
 
     /// @dev Determines terrain type based on elevation
-    /// @param metersElevation Elevation in meters
+    /// @param elevation Elevation as stored (ten-thousandths of a metre)
     /// @return Terrain type name
-    function _getTerrainType(int256 metersElevation) internal pure returns (string memory) {
-        if (metersElevation < DEEP_OCEAN_THRESHOLD) return "Deep Ocean";
-        if (metersElevation < SEA_LEVEL) return "Ocean";
+    function _getTerrainType(int256 elevation) internal pure returns (string memory) {
+        // Land below sea level exists (polders, the Dead Sea shore, Tokyo's zero-metre
+        // districts), and a signal is raised from where someone stands — so not "Ocean".
+        // Rounded down like the number shown beside it: -0.5 m is -1 m, below sea level.
+        int256 metersElevation = _wholeMeters(elevation);
+        if (metersElevation < SEA_LEVEL) return "Below Sea Level";
         if (metersElevation < LOWLAND_THRESHOLD) return "Lowland";
         if (metersElevation < HIGHLAND_THRESHOLD) return "Hills";
         if (metersElevation < MOUNTAIN_THRESHOLD) return "Mountain";
@@ -487,13 +414,5 @@ contract GeoMetadata is IGeoMetadata {
         if (absLat >= TEMPERATE_ZONE_THRESHOLD) return "Polar";
         if (absLat >= TROPICAL_ZONE_THRESHOLD) return "Temperate";
         return "Tropical";
-    }
-
-    /// @dev Checks if location is at or near a pole
-    /// @param latitude Latitude in millionths of degree
-    /// @return True if latitude ≥85° or ≤-85°
-    function _isAtPole(int256 latitude) internal pure returns (bool) {
-        int256 absLat = latitude < 0 ? -latitude : latitude;
-        return absLat >= POLE_LATITUDE_THRESHOLD;
     }
 }

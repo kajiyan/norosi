@@ -1,20 +1,23 @@
 'use client';
 
-import React, { useCallback, useRef, useMemo, useEffect } from 'react';
+import React, { useCallback, useRef, useMemo, useEffect, useState } from 'react';
+import { useLocale, useTranslations } from 'next-intl';
 import { useSelector, useDispatch } from 'react-redux';
 import type { AppDispatch } from '@/lib/store';
 import Map, { Marker, type MapRef, type MapLayerMouseEvent } from 'react-map-gl/maplibre';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useNFTMapViewport } from '@/hooks/useNFTMapViewport';
 import { useMapState } from '@/hooks/useMapState';
+import { useLinkedToken } from '@/hooks/useLinkedToken';
 import { MAP_CONFIG } from '@/config/mapConstants';
+import { getBarClearance } from '@/constants/layout';
 import { useInitialViewState } from '@/hooks/useInitialViewState';
 import {
   selectSessionVisibleTokens,
   selectMapLoading,
   selectMapError,
 } from '@/lib/slices/nftMapSlice';
-import { selectCacheStats, updateTokenAccess } from '@/lib/slices/nftMapCacheSlice';
+import { selectCacheStats } from '@/lib/slices/nftMapCacheSlice';
 import {
   processTokenData,
   signalToProcessedToken,
@@ -26,9 +29,10 @@ import { DeckGLOverlay } from './DeckGLOverlay';
 import MapErrorBoundary from './MapErrorBoundary';
 import MapControls from './MapControls';
 import NFTMarkers from './NFTMarkers';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
 import MapError from './MapError';
 import { NFTDetailPanel } from './NFTDetailPanel';
+import { LightUpBubble, SightLine } from './SightLine';
+import { useSelectedNFTInRange } from '@/hooks/useSelectedNFTInRange';
 import { useMapLocationSync } from '@/hooks/useMapLocationSync';
 import {
   selectGpsPosition,
@@ -38,15 +42,19 @@ import {
   type GpsErrorKind,
 } from '@/lib/slices/sensorSlice';
 import { useToast } from '@/components/ui/Toast';
-import { detectLocationPlatform, getPermissionToastHint } from '@/utils/locationGuidance';
+import { detectLocationPlatform } from '@/utils/locationGuidance';
 import { selectWeatherColorIndex } from '@/lib/slices/weatherSlice';
 import { CircleButton } from '@/components/ui/CircleButton';
 import { GpsIcon, GpsFilledIcon } from '@/components/ui/Icons';
 import type { URLCoordinates } from '@/hooks/useURLCoordinates';
 import { useMapNavigation } from '@/hooks/useMapNavigation';
 import { useMapTokenSelection } from '@/hooks/useMapTokenSelection';
+import { useShownTokenAccess } from '@/hooks/useShownTokenAccess';
 import { useMapLayers } from '@/hooks/useMapLayers';
 import { MAP_MARKER_Z_INDEX } from '@/config/mapMarkerZIndex';
+import { localizeNameLabels } from '@/lib/mapLabels';
+import { preloadNorosi2D } from './Norosi2D/lazy';
+import { isSignalId } from '@/utils/signalId';
 
 interface MapComponentProps {
   urlCoordinates?: URLCoordinates | null;
@@ -59,25 +67,31 @@ interface MapComponentProps {
  * compass-only flow never opens the mint modal, so permission failures must
  * carry a concrete settings destination here too (platform-aware hint).
  */
-function gpsToastMessage(kind: GpsErrorKind | undefined): string {
+function gpsToastMessage(
+  t: ReturnType<typeof useTranslations<'Map'>>,
+  kind: GpsErrorKind | undefined,
+): string {
   switch (kind) {
     case 'permission-denied':
-      return "Location access is blocked. Enable it in your browser's site settings, then tap the GPS button again.";
     case 'permission-retryable':
-      return "Location access wasn't granted. Tap the GPS button and choose Allow if the prompt appears. If none appears, enable location in your browser's site settings.";
+      return t(`gps.toast.${kind}`);
     case 'permission-ambiguous':
-      return `Location access wasn't granted. Tap the GPS button to retry. ${getPermissionToastHint(detectLocationPlatform())}`;
+      // One message per platform, so the settings hint is translated together
+      // with the sentences before it
+      return t(`gps.toast.permission-ambiguous.${detectLocationPlatform()}`);
     case 'unsupported':
-      return "Your browser doesn't support location.";
+      return t('location.status.unsupported');
     default:
-      return "Couldn't get your location. Tap the GPS button to retry.";
+      return t('gps.toast.other');
   }
 }
 
 const MapComponent = React.memo(function MapComponent({
-  urlCoordinates,
+  urlCoordinates: coordinatesInUrl,
   expectingUrlCoordinates = false,
 }: MapComponentProps) {
+  const t = useTranslations('Map');
+  const locale = useLocale();
   const mapRef = useRef<MapRef | null>(null);
   const dispatch = useDispatch<AppDispatch>();
   const { addToast } = useToast();
@@ -93,11 +107,23 @@ const MapComponent = React.memo(function MapComponent({
   const weatherColorIndex = useSelector(selectWeatherColorIndex);
   const lastMapViewport = useSelector(selectLastMapViewport);
 
+  // The token the URL selects (`/@…?select=<tokenId>` from the item / collection pages,
+  // or the map's own `/?select=<tokenId>`). `urlCoordinates` below is where the URL opens
+  // the map — the token's own position for `/?select=`.
+  const { tokenId: linkedTokenId, linkPosition, flyIn } = useLinkedToken(coordinatesInUrl ?? null);
+  // Where the URL opens the map, fixed at mount: its coordinates; for `/?select=` the
+  // token's own position — unless a viewport saved by an earlier mount exists (Back /
+  // Forward return to where the user left, with the token still selected).
+  const [urlCoordinates] = useState(
+    () => coordinatesInUrl ?? (lastMapViewport ? null : linkPosition),
+  );
+
   // Dynamic initial view state based on hotspots or URL coordinates
   const { initialViewState, targetViewState, markFlyToComplete } = useInitialViewState({
     urlCoordinates,
     expectingUrlCoordinates,
     restoredViewport: lastMapViewport,
+    flyIn,
   });
 
   // NFT map viewport hook
@@ -110,7 +136,6 @@ const MapComponent = React.memo(function MapComponent({
   useMapLocationSync(mapRef, {
     enabled: !!gpsPosition,
     fly: true,
-    minAccuracy: 100,
     onSyncComplete: refetchImmediate,
   });
 
@@ -119,28 +144,12 @@ const MapComponent = React.memo(function MapComponent({
 
   // --- Extracted hooks ---
 
-  // Map navigation: fly-to, GPS auto-center, viewport persistence
-  const { handleMapLoad, handleMoveEnd } = useMapNavigation({
-    mapRef,
-    targetViewState,
-    markFlyToComplete,
-    refetchImmediate,
-    onViewportChange,
-    handleMapLoadBase: handlers.handleMapLoad,
-    urlCoordinates,
-    expectingUrlCoordinates,
-  });
-
   // Process token data + merge ephemeral signals
   const processedTokens = useMemo(() => {
     const nftTokens = processTokenData(visibleTokens);
     const signalTokens = visibleSignals.map(signalToProcessedToken);
     return [...nftTokens, ...signalTokens];
   }, [visibleTokens, visibleSignals]);
-
-  // Experiment #169: reference visualization (connection lines, tree highlight/dimming)
-  // is C-only; gated to the staging host. Defaults to full app (C) until resolved.
-  const { showReferenceVisualization, referencesFetchEnabled } = useExperimentCondition();
 
   // Token/tree selection, auto-select from URL, dimming
   const {
@@ -152,7 +161,29 @@ const MapComponent = React.memo(function MapComponent({
     handleTokenClick,
     handleDetailPanelClose,
     handleMapBackgroundClick,
-  } = useMapTokenSelection({ processedTokens, urlCoordinates, referencesFetchEnabled });
+    selectedNftTokenId,
+    linkPending,
+  } = useMapTokenSelection({ processedTokens, linkedTokenId });
+
+  // A selected smoke is what the center button relays: fetch the dialog's smoke now
+  useEffect(() => {
+    if (selectedTokenId) preloadNorosi2D();
+  }, [selectedTokenId]);
+
+  // Map navigation: fly-to, GPS auto-center, viewport persistence
+  const { handleMapLoad, handleMoveEnd } = useMapNavigation({
+    mapRef,
+    targetViewState,
+    markFlyToComplete,
+    refetchImmediate,
+    onViewportChange,
+    handleMapLoadBase: handlers.handleMapLoad,
+    urlCoordinates,
+    expectingUrlCoordinates,
+    linkPending,
+    selectedTokenId,
+    selectedNftTokenId,
+  });
 
   // Deck.gl layers: connection lines, observer circle, smoke reach
   const { deckLayers, isNight, observerCircleColor } = useMapLayers({
@@ -163,8 +194,17 @@ const MapComponent = React.memo(function MapComponent({
     selectedToken,
     gpsPosition,
     weatherColorIndex,
-    showReferenceVisualization,
   });
+
+  // Line of sight to the selected token. `isInRange` is the same rule ClientLayout uses to
+  // label the Bar's center button "Relay" (and NewMintModal to attach a parent).
+  const {
+    isInRange,
+    selectedToken: rangeToken,
+    distance: rangeDistance,
+    observerRange,
+    smokeReach,
+  } = useSelectedNFTInRange();
 
   // Filter tokens in viewport
   const visibleProcessedTokens = useMemo(() => {
@@ -172,7 +212,8 @@ const MapComponent = React.memo(function MapComponent({
     return filterTokensInViewport(processedTokens, currentBounds);
   }, [processedTokens, currentBounds]);
 
-  // Limit markers by priority
+  // Limit markers by priority. A new array on every pan frame (same tokens, mostly):
+  // NFTMarkers' memoized markers skip it, and the access marking below waits for a stop.
   const tokensToShow = useMemo(() => {
     return limitTokensByPriority(
       visibleProcessedTokens,
@@ -180,13 +221,15 @@ const MapComponent = React.memo(function MapComponent({
     );
   }, [visibleProcessedTokens]);
 
-  // Track visible tokens for access timestamp updates
-  useEffect(() => {
-    if (tokensToShow.length > 0) {
-      const visibleIds = tokensToShow.map((t) => t.id);
-      dispatch(updateTokenAccess(visibleIds));
-    }
-  }, [tokensToShow, dispatch]);
+  // On-screen tokens count as recently used for the cache cleanup, marked whenever the camera
+  // (maplibre movestart → moveend) stops
+  const [isMoving, setIsMoving] = useState(false);
+  const handleMoveStart = useCallback(() => setIsMoving(true), []);
+  const handleMoveStop = useCallback(() => {
+    setIsMoving(false);
+    handleMoveEnd();
+  }, [handleMoveEnd]);
+  useShownTokenAccess(tokensToShow, isMoving);
 
   // Log cache stats (development only)
   useEffect(() => {
@@ -202,9 +245,9 @@ const MapComponent = React.memo(function MapComponent({
     // condition-aborted dispatch (a fetch is already in flight) stays silent —
     // the button is already showing its loading spinner
     if (fetchCurrentLocation.rejected.match(result) && !result.meta.condition) {
-      addToast({ type: 'error', message: gpsToastMessage(result.payload?.kind) });
+      addToast({ type: 'error', message: gpsToastMessage(t, result.payload?.kind) });
     }
-  }, [dispatch, addToast]);
+  }, [dispatch, addToast, t]);
 
   // Drag detection: track mousedown position to distinguish clicks from drags
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -227,19 +270,22 @@ const MapComponent = React.memo(function MapComponent({
   );
 
   if (mapError) {
-    return <MapError error={mapError.message} />;
+    return <MapError />;
   }
 
   return (
-    <div className="w-full h-full overflow-hidden relative">
+    <div className="w-full h-full overflow-hidden relative" data-map-root>
       <MapControls nftMapLoading={nftMapLoading} nftMapError={nftMapError} isNight={isNight} />
 
       {/* GPS Location Button - hidden when detail panel is open */}
       {!selectedTokenId && (
-        <div className="absolute bottom-[14px] right-[max(env(safe-area-inset-right,0px),1rem)] z-10">
+        <div
+          className="absolute right-[max(env(safe-area-inset-right,0px),1rem)] z-10"
+          style={{ bottom: getBarClearance(14) }}
+        >
           <CircleButton
             icon={gpsPosition ? <GpsFilledIcon /> : <GpsIcon />}
-            aria-label="Get current GPS location"
+            aria-label={t('gps.aria.locate')}
             size="sm"
             isLoading={isFetchingLocation}
             onClick={handleLocationClick}
@@ -252,7 +298,7 @@ const MapComponent = React.memo(function MapComponent({
       <NFTDetailPanel
         token={selectedToken}
         onClose={handleDetailPanelClose}
-        isSignal={selectedToken?.id.startsWith('sig_') ?? false}
+        isSignal={selectedToken ? isSignalId(selectedToken.id) : false}
       />
 
       <MapErrorBoundary
@@ -263,12 +309,23 @@ const MapComponent = React.memo(function MapComponent({
           ref={mapRef}
           mapStyle={isNight ? MAP_CONFIG.STYLES.DARK : MAP_CONFIG.STYLES.POSITRON}
           initialViewState={initialViewState}
+          minZoom={MAP_CONFIG.STYLES.MIN_ZOOM}
+          maxZoom={MAP_CONFIG.STYLES.MAX_ZOOM}
           dragRotate={false}
           attributionControl={false}
+          // MapLibre's own screen-reader labels (canvas region, marker wrappers); read once
+          // when the map is created.
+          locale={{
+            'Map.Title': t('mapLibre.aria.map'),
+            'Marker.Title': t('mapLibre.aria.marker'),
+          }}
           onLoad={handleMapLoad}
+          // Japanese pages show place names in Japanese only; English keeps the style's labels.
+          onStyleData={localizeNameLabels[locale]}
           onError={handlers.handleMapError}
+          onMoveStart={handleMoveStart}
           onMove={handlers.handleMove}
-          onMoveEnd={handleMoveEnd}
+          onMoveEnd={handleMoveStop}
           onMouseDown={handleMouseDown}
           onClick={handleMapClick}
           // `isolation: isolate` forces .maplibregl-map to form a new stacking
@@ -334,6 +391,13 @@ const MapComponent = React.memo(function MapComponent({
                     />
                   </svg>
                 </div>
+                {/* Nothing selected: "send up a smoke signal" (the selected smoke's bubble is
+                    SightLine's). Placed at the marker's centre and moved with it by MapLibre. */}
+                {!rangeToken && (
+                  <div className="absolute left-1/2 top-1/2">
+                    <LightUpBubble at={gpsPosition} />
+                  </div>
+                )}
               </div>
             </Marker>
           )}
@@ -344,7 +408,16 @@ const MapComponent = React.memo(function MapComponent({
             onTokenClick={handleTokenClick}
             dimmedTokenIds={dimmedTokenIds}
             isNight={isNight}
-            showReferenceVisualization={showReferenceVisualization}
+          />
+
+          <SightLine
+            from={gpsPosition}
+            to={rangeToken}
+            distance={rangeDistance}
+            observerRange={observerRange}
+            smokeReach={smokeReach}
+            inSight={isInRange}
+            observerColor={observerCircleColor}
           />
 
           {/* deck.gl overlay for visibility range and connection lines */}

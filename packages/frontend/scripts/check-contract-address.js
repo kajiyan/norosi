@@ -15,7 +15,7 @@
  * Network selection:
  *   process.env.NEXT_PUBLIC_NETWORK → .env.local NEXT_PUBLIC_NETWORK → 'amoy'.
  *   The selected network determines which deployment-<network>-latest.json
- *   we load — supporting amoy, sepolia, polygon, or any future network whose
+ *   we load — supporting amoy, polygon, or any future network whose
  *   manifest is tracked in packages/contracts/deployments/.
  *
  * Behavior:
@@ -185,7 +185,7 @@ function main() {
       `    Commit packages/contracts/deployments/deployment-${network}-latest.json to the repo`,
     );
     console.error(
-      '    (the root .gitignore has carve-outs for amoy/sepolia/polygon manifests). For new',
+      '    (the root .gitignore has carve-outs for the amoy/polygon manifests). For new',
     );
     console.error(
       '    networks, deploy via `pnpm deploy:<network>` to generate the manifest, then add it.',

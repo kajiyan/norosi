@@ -23,7 +23,8 @@ import { useSelector } from 'react-redux';
 
 import { useNearbyNFTs, type NearbyNFT } from '@/hooks/useNearbyNFTs';
 import { selectWeatherColorIndex } from '@/lib/slices/weatherSlice';
-import { isMobileDevice } from '@/hooks/useVideoStream';
+import { selectGpsPosition } from '@/lib/slices/sensorSlice';
+import { isMobileDevice } from '@/lib/platform/isMobileDevice';
 import {
   calculateObserverVisibility,
   isNightTime,
@@ -42,11 +43,10 @@ const MAX_COUNT = ENV_OVERRIDE_MAX_NFTS > 0 ? ENV_OVERRIDE_MAX_NFTS : isMobileDe
 
 export default function Ar8NftBridge({ onNfts }: Ar8NftBridgeProps) {
   const weatherColorIndex = useSelector(selectWeatherColorIndex);
-  const isNight = isNightTime();
+  const gpsPosition = useSelector(selectGpsPosition);
+  const isNight = isNightTime(gpsPosition);
   const observerVisibility = useMemo(
-    () => calculateObserverVisibility(weatherColorIndex),
-    // isNight participates so the visibility recomputes at the day/night boundary.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => calculateObserverVisibility(weatherColorIndex, isNight),
     [weatherColorIndex, isNight],
   );
   const fetchRadius = observerVisibility + NOROSI_OBSERVATION_CONFIG.MAX_SMOKE_REACH;

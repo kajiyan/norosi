@@ -2,9 +2,6 @@ import type { SubgraphToken, GenerationGroup, HistoryItemData } from './types';
 import { getWeatherColorHex } from '@/lib/weatherTokens';
 import { getWaveCountFromRefs } from '@/lib/waveUtils';
 
-// Re-export shared wave utility for backward compatibility
-export { getWaveCountFromRefs } from '@/lib/waveUtils';
-
 /**
  * トークン配列を generation でグループ化
  * @param tokens - Subgraph API から取得したトークン配列
@@ -41,22 +38,6 @@ export function colorIndexToWeatherColor(colorIndex: string): string {
   return getWeatherColorHex(index);
 }
 
-// metersToKm is now imported from @/lib/formatDistance
-// Re-export for backward compatibility
-export { metersToKm } from '@/lib/formatDistance';
-
-/**
- * BigInt形式のトークンIDから表示用の数値を抽出
- * 下位桁を使用（例: "356889000139786100" → 100）
- * @param tokenId - BigInt文字列
- * @returns 表示用の数値（0-999）
- */
-export function extractDisplayTokenId(tokenId: string): number {
-  // 下3桁を抽出
-  const numericPart = tokenId.slice(-3);
-  return parseInt(numericPart, 10) || 0;
-}
-
 /**
  * treeIndex から表示用トークンIDを生成
  * @param treeIndex - ツリー内のインデックス
@@ -83,15 +64,6 @@ export function tokenToHistoryItemData(token: SubgraphToken): HistoryItemData {
     msg: token.message || '',
     msgBgColor: colorIndexToWeatherColor(token.colorIndex),
   };
-}
-
-/**
- * GenerationGroup を HistoryItemData 配列に変換
- * @param group - 世代グループ
- * @returns HistoryItemData の配列
- */
-export function generationGroupToItemData(group: GenerationGroup): HistoryItemData[] {
-  return group.tokens.map(tokenToHistoryItemData);
 }
 
 /**
@@ -303,22 +275,6 @@ export function buildDescendantChain(
 }
 
 /**
- * 指定されたトークンの子トークン（次世代）を検索
- * @param parentToken - 親トークン
- * @param childGenerationTokens - 子世代のトークン配列
- * @returns 親トークンを参照している子トークンの配列
- */
-function findChildTokens(
-  parentToken: SubgraphToken,
-  childGenerationTokens: SubgraphToken[],
-): SubgraphToken[] {
-  return childGenerationTokens.filter((childToken) => {
-    const parentTokenId = getParentTokenId(childToken);
-    return parentTokenId === parentToken.tokenId;
-  });
-}
-
-/**
  * 指定されたトークン配列内で最もrefCountが高いトークンを取得
  * 同数の場合はcreatedAtが古いものを優先
  * @param tokens - トークン配列
@@ -352,62 +308,6 @@ function findHighestRefCountToken(tokens: SubgraphToken[]): SubgraphToken {
   }
 
   return best;
-}
-
-/**
- * 親子関係に基づいて各世代の初期スライドインデックスを計算
- *
- * アルゴリズム:
- * 1. 最古の世代（generation 0）から開始し、最もrefCountが高いトークンをセンターに配置
- * 2. 次の世代では、前世代でセンターになったトークンの子の中から最もrefCountが高いものをセンターに配置
- * 3. 前世代のセンタートークンに子がいない場合は、その世代で最もrefCountが高いトークンをセンターに配置
- *
- * @param generationGroups - 世代ごとにグループ化されたトークン配列（generation昇順）
- * @returns 各世代のinitialSlideIndex配列（generationGroupsと同じ順序）
- */
-export function calculateAlignedInitialSlides(generationGroups: GenerationGroup[]): number[] {
-  if (generationGroups.length === 0) {
-    return [];
-  }
-
-  const result: number[] = [];
-  let centeredToken: SubgraphToken | null = null;
-
-  for (let i = 0; i < generationGroups.length; i++) {
-    const group = generationGroups[i];
-    const tokens = group.tokens;
-
-    if (tokens.length === 0) {
-      result.push(0);
-      continue;
-    }
-
-    // 最初の世代または前世代のセンタートークンがない場合
-    if (centeredToken === null) {
-      const idx = findHighestRefCountIndex(tokens);
-      result.push(idx);
-      centeredToken = tokens[idx];
-      continue;
-    }
-
-    // 前世代のセンタートークンの子を探す
-    const children = findChildTokens(centeredToken, tokens);
-
-    if (children.length > 0) {
-      // 子がいる場合: 子の中で最もrefCountが高いものをセンターに
-      const bestChild = findHighestRefCountToken(children);
-      const idx = tokens.findIndex((t) => t.tokenId === bestChild.tokenId);
-      result.push(idx >= 0 ? idx : 0);
-      centeredToken = bestChild;
-    } else {
-      // 子がいない場合: その世代で最もrefCountが高いトークンをセンターに
-      const idx = findHighestRefCountIndex(tokens);
-      result.push(idx);
-      centeredToken = tokens[idx];
-    }
-  }
-
-  return result;
 }
 
 /**
@@ -559,24 +459,6 @@ export function calculateAlignedGenerations(
 }
 
 /**
- * 座標を度数に変換（百万分の一度単位）
- * @param value - 契約から取得した座標値
- * @returns 度数
- */
-export function contractCoordToDegrees(value: string): number {
-  return parseInt(value, 10) / 1_000_000;
-}
-
-/**
- * 標高を変換（万分の一メートル単位）
- * @param value - 契約から取得した標高値
- * @returns メートル
- */
-export function contractElevationToMeters(value: string): number {
-  return parseInt(value, 10) / 10_000;
-}
-
-/**
  * アクティブなトークンの情報
  */
 export interface ActiveTokenInfo {
@@ -649,44 +531,6 @@ export function calculateReferenceChain(
   }
 
   return chain;
-}
-
-/**
- * 参照チェーンを Norosi2D 用の GradientColorGroup[] に変換（レガシー）
- *
- * @deprecated generateRowGradients を使用してください
- */
-export function chainToGradientColors(chain: ActiveTokenInfo[]): [string, string, string][] {
-  if (chain.length === 0) {
-    return [['#00000000', '#00000000', '#00000000']];
-  }
-
-  const reversedChain = [...chain].reverse();
-
-  if (reversedChain.length === 1) {
-    const color = reversedChain[0].color;
-    return [[color + '00', color, color]];
-  }
-
-  const groups: [string, string, string][] = [];
-
-  for (let i = 0; i < reversedChain.length - 1; i++) {
-    const currentColor = reversedChain[i].color;
-    const nextColor = reversedChain[i + 1].color;
-
-    if (i === 0) {
-      groups.push([currentColor + '00', currentColor, nextColor]);
-    } else {
-      groups.push([currentColor, currentColor, nextColor]);
-    }
-  }
-
-  if (reversedChain.length >= 2) {
-    const lastColor = reversedChain[reversedChain.length - 1].color;
-    groups.push([lastColor, lastColor, lastColor]);
-  }
-
-  return groups;
 }
 
 /**

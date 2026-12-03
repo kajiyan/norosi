@@ -95,34 +95,9 @@ type Tree @entity {
   tokens: [Token!]! @derivedFrom(field: "tree")
   totalTokens: BigInt! # Total tokens in this tree
   maxGeneration: BigInt! # Maximum generation
-  # NEW: Distance tracking
-  distanceRecords: [DistanceRecord!]! @derivedFrom(field: "tree")
-  totalDistanceToMaxGen: BigInt! # Cached total distance (updated on new gen)
   # Timestamps
   firstTokenAt: BigInt! # First token timestamp
   lastTokenAt: BigInt! # Last token timestamp
-}
-
-##############################################
-# DistanceRecord Entity (Immutable) - NEW for V3.1
-##############################################
-type DistanceRecord @entity(immutable: true) {
-  # One record per chain-minted token (per branch). #207: tokenId added to the
-  # ID so same-generation siblings no longer collide. Tree.totalDistanceToMaxGen
-  # is last-write-wins among siblings of the deepest generation.
-  id: Bytes! # Composite: UTF8 "{tree}-{generation}-{fromTokenId}" (#207)
-  tree: Tree! # Direct reference to Tree
-  generation: BigInt! # Generation number
-  distance: BigInt! # Distance in meters
-  # NEW: Cumulative distance for optimization
-  cumulativeDistance: BigInt! # Sum of distances along this token's ancestry (gen 0 to this gen)
-  previousGeneration: BigInt! # Previous generation number
-  previousDistance: BigInt! # Previous generation's distance
-  # Context
-  recordedByToken: Bytes # Token ID that created this record (nullable)
-  timestamp: BigInt!
-  blockNumber: BigInt!
-  transactionHash: Bytes!
 }
 
 ##############################################

@@ -47,26 +47,6 @@ export interface SubgraphToken {
 }
 
 /**
- * Subgraph API レスポンス
- */
-export interface SubgraphResponse {
-  data: {
-    tokens: SubgraphToken[];
-    tree?: {
-      id: string;
-      treeId: string;
-      totalTokens: string;
-      maxGeneration: string;
-    };
-    globalStats?: {
-      totalTokens: string;
-      totalTrees: string;
-      maxGeneration: string;
-    };
-  };
-}
-
-/**
  * HistoryGrid で使用する内部データ構造
  * generation でグループ化されたトークン
  */

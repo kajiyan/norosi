@@ -24,16 +24,16 @@ flowchart TB
 
     subgraph GeoContract["GeoMath.sol（距離計算）"]
         direction TB
-        TAYLOR["Taylor級数近似<br/><code>cos(x) ≈ 1 - x²/2</code>"]
-        DIST["距離算出<br/><code>√(Δlat² + Δlon²×cos²)</code>"]
-        SQRT["Newton法平方根<br/><code>O(log n) iterations</code>"]
+        TAYLOR["sin / cos / asin<br/><code>18桁の固定小数点・級数</code>"]
+        DIST["大圏距離（Haversine）<br/><code>2R·asin(√a)</code>"]
+        SQRT["平方根<br/><code>OpenZeppelin Math.sqrt</code>"]
     end
 
     subgraph MetaContract["GeoMetadata.sol（メタデータ）"]
         direction TB
         COORD["座標フォーマット<br/><code>35.6789N, 139.7274E</code>"]
-        ATTR["属性生成<br/><code>Terrain, Climate, Rarity</code>"]
-        RARITY["レア度スコア算出<br/><code>5段階</code>"]
+        ATTR["属性生成<br/><code>Terrain, Climate, Weather</code>"]
+        RARITY["煙の波の数<br/><code>Waves 3〜12</code>"]
     end
 
     subgraph Output["出力"]
@@ -52,9 +52,9 @@ flowchart TB
     REF --> HYBRID
 
     %% Contract dependencies
-    MainContract -->|"tokenSVG(params)"| SVGContract
     MainContract -->|"calculateDistance()"| GeoContract
-    MainContract -->|"buildDescription() / buildAttributes()"| MetaContract
+    MainContract -->|"renderer.tokenURI(tokenView) / contractURI()"| MetaContract
+    MetaContract -->|"tokenSVG(params)"| SVGContract
 
     %% SVG internal flow
     LUT --> WAVE

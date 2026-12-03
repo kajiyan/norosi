@@ -41,6 +41,35 @@ export interface FetchWeatherParams {
   manualRetry?: true;
   /** Deadline of the exact gate acknowledged by the user's retry click. */
   acknowledgedRetryAtClientMs?: number;
+  /**
+   * A location fix the user asked for (a mint / relay form opening, the map's GPS button,
+   * Retry): ask again if the last answer was "could not be fetched" (`seasonal_default`, 13)
+   * and is at least REFRESH_INTERVAL_MS old. That answer is a 200, so it otherwise holds for the
+   * session and the form stays grey even after the weather service recovers — while the mint
+   * itself fetches the weather again and records it.
+   */
+  refresh?: true;
+}
+
+// Counted from the last answer (fetchedAt). WEATHER_IP allows 10 requests a minute per IP in
+// production, and a 429 stops automatic weather reads until a retry click: one refresh a minute
+// keeps a client well under that however often the form is reopened, even with a few people on
+// one IP (venue Wi-Fi). More than ten behind one IP re-asking in the same minute of an outage can
+// still reach it, as their first fetches can; mints are limited separately. A refresh that gets
+// no answer (offline, a server error) leaves fetchedAt as it was, so the next fix the user asks
+// for tries again, as after a failed first fetch; the 429 gate stays the backstop. The server
+// instance that answered 13 may also have opened its weather breaker for 60 s.
+const REFRESH_INTERVAL_MS = 60_000;
+
+/**
+ * Whether a refresh may ask again: the stored answer is "could not be fetched" and a minute old.
+ * The trigger (weatherTriggerMiddleware) and the thunk condition both use this one rule.
+ */
+export function isWeatherRefreshDue(weather: WeatherState | undefined): boolean {
+  return (
+    weather?.colorIndexSource === 'seasonal_default' &&
+    Date.now() - (weather.fetchedAt ?? 0) >= REFRESH_INTERVAL_MS
+  );
 }
 
 interface FetchWeatherResult {
@@ -50,6 +79,7 @@ interface FetchWeatherResult {
   timestamp: number;
 }
 
+// Stays English in state (logs, tests); ReadServiceRetryBanner renders Map.retryBanner.weather.body.
 const WEATHER_FAILURE_MESSAGE =
   'Weather data is temporarily unavailable. Please try again when the retry button is enabled.';
 
@@ -113,8 +143,10 @@ export const fetchWeather = createAsyncThunk<
 
       // Only fetch once in the ordinary flow. A preserved manual gate can
       // coexist with data from a newer request, and must remain dismissible
-      // through exactly one explicit retry.
-      if (weather?.hasFetched && !acknowledgesCurrentGate) {
+      // through exactly one explicit retry. A refresh may replace a "could not
+      // be fetched" answer once it is REFRESH_INTERVAL_MS old.
+      const reAsksNoWeather = arg.refresh && isWeatherRefreshDue(weather);
+      if (weather?.hasFetched && !acknowledgesCurrentGate && !reAsksNoWeather) {
         log.debug('Skipped: already fetched');
         return false;
       }

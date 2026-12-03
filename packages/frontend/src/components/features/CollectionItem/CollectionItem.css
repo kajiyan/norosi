@@ -144,31 +144,6 @@
   opacity: 1;
 }
 
-/**
- * Main waves container
- * Full height, matches Fumi.sol Y=0-400 range
- */
-.collection-item__waves-main {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-}
-
-/**
- * Parent waves container
- * Bottom 55% (Fumi.sol: Y=200-420 out of 400 = 55%)
- * Opacity 0.85 per Fumi.sol .wp class
- */
-.collection-item__waves-parent {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 45%; /* 100% - 55% = 45% from top */
-  bottom: 0;
-  z-index: 1;
-  opacity: 0.85;
-}
-
 /* ============================================
    Background Map Layer
    ============================================ */

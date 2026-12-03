@@ -16,7 +16,6 @@ overrides:
   # Issue #176 — frontend production-graph security floors (verified 2026-06-03 against
   # the live npm registry + GHSA advisories). SCOPED entries avoid breaking other parts
   # of the monorepo; see docs/security/dependency-audit-2026-06.md for the full rationale.
-  'onnxruntime-web>protobufjs': ^7.5.6 # SCOPED → 7.6.2. Subgraph keeps protobufjs 6.11.4 (graph-cli's ipfs-http-client@55 hard-needs 6.x)
   'anymatch>picomatch': ^2.3.2 # SCOPED → 2.3.2. Leaves the separate picomatch 4.0.3 (dev tooling) untouched
   '@metamask/utils>lodash': ^4.18.1 # SCOPED → 4.18.1 (NOT 4.18.0: ReferenceError regression). Surgical to the prod path
   fast-xml-parser: 5.7.3 # EXACT, AWS-blessed. Clears the 5.7.0 floor; pulls fast-xml-builder 1.2.0 (off the AWS path)
@@ -26,6 +25,11 @@ overrides:
   jws: ^3.2.3 # → 3.2.3. Stays 3.x (jsonwebtoken@9 needs it)
   preact: ^10.27.3 # → 10.29.2. Overrides the Base/Coinbase exact 10.24.2 pin — requires the manual wallet test
   socket.io-parser: ^4.2.6 # → 4.2.6 (CVE-2026-33151)
+
+  # License, not security: RainbowKit 2.2.11 depends on ua-parser-js ^2 (AGPL-3.0-or-later;
+  # PRO licence for commercial use). Its use is `UAParser()` → os / device / browser, which the
+  # MIT 1.x line serves identically (named `UAParser` export + call without `new`).
+  ua-parser-js: ^1.0.41
 
 # node-hid: HID backend for @nomicfoundation/hardhat-ledger (Issue #153 Ledger
 # Mainnet deploy). Ships N-API prebuilt binaries, so this is a fast prebuilt
@@ -37,6 +41,11 @@ ignoredBuiltDependencies:
   - esbuild
   - keccak
   - secp256k1
+  # @swc/core and @parcel/watcher: hard deps of next-intl (its message-extraction
+  # plugin, which NOROSI does not use). Nothing imports them at runtime; prebuilt
+  # binaries suffice, so their install scripts stay skipped.
+  - '@swc/core'
+  - '@parcel/watcher'
   # usb: pulled transitively by the Ledger toolchain but NOT required — node-hid
   # uses the HIDAPI backend, not libusb. Left unbuilt on purpose (building it
   # needs libudev on Linux/CI). Silences the pnpm "ignored build scripts" warning.

@@ -9,6 +9,7 @@ export interface MintAnimationData {
   message?: string; // optional text to display
   dateOverride?: Date; // override current time (for debug)
   mapDataUrl?: string; // pre-captured map image data URL (skips iframe capture)
+  tokenId?: string; // minted token id: seeds the smoke ribbons (absent for off-chain posts)
 }
 
 export type AnimationPhase = 'idle' | 'map' | 'zoom' | 'norosi' | 'complete';

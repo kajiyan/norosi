@@ -1,7 +1,8 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React from 'react';
-import Link from 'next/link';
+import { Link } from '@/i18n/navigation';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/cn';
@@ -41,6 +42,7 @@ const RED_STRIPE_PATTERN_STYLE: React.CSSProperties = {
 
 /** Disconnect button with hover stripe pattern */
 const DisconnectButton: React.FC<{ onDisconnect: () => void }> = ({ onDisconnect }) => {
+  const t = useTranslations('Shell.account');
   const [isHovered, setIsHovered] = React.useState(false);
 
   return (
@@ -57,7 +59,7 @@ const DisconnectButton: React.FC<{ onDisconnect: () => void }> = ({ onDisconnect
       onBlur={() => setIsHovered(false)}
       onSelect={onDisconnect}
     >
-      Disconnect
+      {t('disconnect')}
     </DropdownMenu.Item>
   );
 };
@@ -192,6 +194,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
   children,
   className,
 }) => {
+  const t = useTranslations('Shell.account');
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
@@ -202,7 +205,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
             'cursor-pointer',
             className,
           )}
-          aria-label="Account menu"
+          aria-label={t('menu')}
         >
           {/* Layer 2: Inner container with outline theme */}
           <div className={cn(buttonInnerVariants({ variant: 'outline' }))}>
@@ -248,7 +251,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
               <div className="px-3 py-2.5 cursor-default">
                 <div className="flex flex-col gap-1">
                   <span className="text-xs text-stone-500 uppercase tracking-wider font-medium">
-                    Connected with
+                    {t('connectedWith')}
                   </span>
                   <span
                     className={cn(
@@ -266,7 +269,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
               {onOpenAccountModal && (
                 <>
                   <div className="h-px bg-stone-300 mx-3" />
-                  <MenuItem onSelect={onOpenAccountModal}>View Account</MenuItem>
+                  <MenuItem onSelect={onOpenAccountModal}>{t('viewAccount')}</MenuItem>
                 </>
               )}
 
@@ -289,7 +292,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
                     'text-stone-700 hover:bg-stone-100',
                   )}
                 >
-                  Privacy
+                  {t('privacy')}
                 </Link>
               </DropdownMenu.Item>
 

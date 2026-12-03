@@ -1,4 +1,0 @@
-# git-lfs for PoC image assets (e.g. space.png ~3 MB). Glob, not an exact
-# filename, so EVERY PNG added to assets/ is tracked — an exact-filename pin let
-# cube-texture.png slip through as a raw blob.
-assets/*.png filter=lfs diff=lfs merge=lfs -text

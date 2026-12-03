@@ -1,20 +1,10 @@
 import { ApolloClient, InMemoryCache, createHttpLink, Reference } from '@apollo/client';
-import { GraphQLError } from 'graphql';
 
-// Custom Apollo Error type since ApolloError may not be directly exportable
-interface ApolloLikeError {
-  networkError?: Error | null;
-  graphQLErrors?: GraphQLError[];
-}
-
-// Amoy testnet endpoint (Polygon zkEVM - recommended for testing)
+// Amoy testnet endpoint (staging / local development)
 const AMOY_SUBGRAPH_URL = process.env.NEXT_PUBLIC_AMOY_SUBGRAPH_URL || '';
 
 // Polygon mainnet endpoint (production)
 const POLYGON_SUBGRAPH_URL = process.env.NEXT_PUBLIC_POLYGON_SUBGRAPH_URL || '';
-
-// Sepolia testnet endpoint (legacy - deprecated)
-const SEPOLIA_SUBGRAPH_URL = process.env.NEXT_PUBLIC_SEPOLIA_SUBGRAPH_URL || '';
 
 /**
  * Get Subgraph URL based on environment
@@ -32,15 +22,6 @@ export function getSubgraphUrl(): string {
         );
       }
       return POLYGON_SUBGRAPH_URL;
-    case 'sepolia':
-      // Legacy support for Sepolia
-      console.warn('Sepolia network is deprecated. Please migrate to Amoy testnet.');
-      if (!SEPOLIA_SUBGRAPH_URL) {
-        throw new Error(
-          'Sepolia subgraph URL is not configured. Set NEXT_PUBLIC_SEPOLIA_SUBGRAPH_URL or migrate to Amoy',
-        );
-      }
-      return SEPOLIA_SUBGRAPH_URL;
     case 'amoy':
     default:
       if (!AMOY_SUBGRAPH_URL) {
@@ -161,32 +142,3 @@ export const apolloClient = new ApolloClient({
     },
   },
 });
-
-/**
- * Subgraphのエラーハンドリング
- */
-export function handleSubgraphError(error: ApolloLikeError | Error | unknown): string {
-  if (!error) {
-    return 'An unexpected error occurred while querying the subgraph.';
-  }
-
-  // Type guard for objects
-  if (typeof error !== 'object' || error === null) {
-    return 'An unexpected error occurred while querying the subgraph.';
-  }
-
-  // Check for Apollo-like error structure
-  if ('networkError' in error && (error as ApolloLikeError).networkError) {
-    return 'Network error: Unable to reach the subgraph. Please check your connection.';
-  }
-
-  if (
-    'graphQLErrors' in error &&
-    (error as ApolloLikeError).graphQLErrors &&
-    (error as ApolloLikeError).graphQLErrors!.length > 0
-  ) {
-    return `GraphQL error: ${(error as ApolloLikeError).graphQLErrors!.map((e: GraphQLError) => e.message).join(', ')}`;
-  }
-
-  return 'An unexpected error occurred while querying the subgraph.';
-}

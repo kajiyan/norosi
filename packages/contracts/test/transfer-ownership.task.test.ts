@@ -38,22 +38,22 @@ describe('transfer-ownership task (Issue #153)', function () {
     await DateTime.waitForDeployment();
     const GeoMath = await (await ethers.getContractFactory('GeoMath')).deploy();
     await GeoMath.waitForDeployment();
-    const GeoMetadata = await (await ethers.getContractFactory('GeoMetadata')).deploy();
-    await GeoMetadata.waitForDeployment();
-    const NOROSIFont = await (await ethers.getContractFactory('NOROSIFont')).deploy();
-    await NOROSIFont.waitForDeployment();
+    const NOROSIIcons = await (await ethers.getContractFactory('NOROSIIcons')).deploy();
+    await NOROSIIcons.waitForDeployment();
     const Fumi = await (
       await ethers.getContractFactory('Fumi')
-    ).deploy(await DateTime.getAddress(), await NOROSIFont.getAddress());
+    ).deploy(await DateTime.getAddress(), await NOROSIIcons.getAddress());
     await Fumi.waitForDeployment();
+    const GeoMetadata = await (
+      await ethers.getContractFactory('GeoMetadata')
+    ).deploy(await Fumi.getAddress());
+    await GeoMetadata.waitForDeployment();
 
     grn = (await (
       await ethers.getContractFactory('GeoRelationalNFT')
     ).deploy(
-      await Fumi.getAddress(),
       await GeoMath.getAddress(),
       await GeoMetadata.getAddress(),
-      'amoy',
       owner.address, // default authorizedSigner = owner (backward-compat)
       owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
       250, // Issue #187: 2.5%

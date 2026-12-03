@@ -1,6 +1,6 @@
 # 🚀 GeoRelationalNFT (NOROSI) デプロイメントガイド
 
-> ⚠️ **これは _テストネット_ 向けのデプロイガイドです（Amoy / Sepolia）。**
+> ⚠️ **これは _テストネット_ 向けのデプロイガイドです（Amoy）。**
 > **Polygon Mainnet** のデプロイには [`DEPLOYMENT.md`](DEPLOYMENT.md)（Mainnet ランブック + Ledger 手順）を使用してください。
 > Mainnet の owner 鍵を平文 `.env` の `PRIVATE_KEY` に置かないこと（Ledger ハードウェアウォレット署名を推奨。Issue #153）。
 
@@ -35,8 +35,7 @@
 
 ### 対応ネットワーク
 
-- **Amoy** (Polygon zkEVM Testnet) - 最新版（推奨）
-- **Sepolia** (Ethereum Testnet) - レガシー版（3レベルH3、GeoMath/GeoMetadata非対応）
+- **Amoy** (Polygon PoS testnet)
 
 ---
 
@@ -70,17 +69,13 @@ pnpm install
 2. 新しいアプリを作成
 3. ネットワークを選択:
    - Amoy用: **Polygon** → **Polygon Amoy**
-   - Sepolia用: **Ethereum** → **Sepolia**
 4. APIキーをコピー
 
 **RPC URL形式:**
 
 ```
-# Amoy (推奨)
+# Amoy
 https://polygon-amoy.g.alchemy.com/v2/YOUR-API-KEY
-
-# Sepolia (レガシー)
-https://eth-sepolia.g.alchemy.com/v2/YOUR-API-KEY
 ```
 
 #### Infuraを使用する場合
@@ -116,30 +111,13 @@ https://eth-sepolia.g.alchemy.com/v2/YOUR-API-KEY
    - https://faucet.polygon.technology/
    - 0.2 MATIC/日
 
-**Sepolia ETH (レガシー):**
-
-1. **Alchemy Sepolia Faucet**
-   - https://sepoliafaucet.com/
-   - 0.5 ETH/日
-
-2. **QuickNode Faucet**
-   - https://faucet.quicknode.com/ethereum/sepolia
-   - 0.1 ETH/日
-
-**必要量:** 最低0.1 MATIC/ETH（デプロイ + 検証で約0.05-0.08消費）
+**必要量:** 最低0.1 MATIC（デプロイ + 検証で約0.05-0.08消費）
 
 ### ステップ4: Etherscan/Polygonscan APIキーの取得
 
 **Amoyの場合:**
 
 1. [Polygonscan](https://polygonscan.com/)にサインアップ
-2. 「API Keys」ページに移動
-3. 「Add」をクリックして新しいAPIキーを作成
-4. APIキーをコピー
-
-**Sepoliaの場合:**
-
-1. [Etherscan](https://etherscan.io/)にサインアップ
 2. 「API Keys」ページに移動
 3. 「Add」をクリックして新しいAPIキーを作成
 4. APIキーをコピー
@@ -151,11 +129,8 @@ cd packages/contracts
 
 # .envファイルを作成
 cat > .env << 'ENVFILE'
-# Amoy RPC URL (推奨)
+# Amoy RPC URL
 AMOY_RPC_URL=https://polygon-amoy.g.alchemy.com/v2/YOUR-API-KEY
-
-# Sepolia RPC URL (レガシー)
-SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/YOUR-API-KEY
 
 # デプロイ用秘密鍵（0xプレフィックス付き）
 PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE
@@ -163,7 +138,7 @@ PRIVATE_KEY=0xYOUR_PRIVATE_KEY_HERE
 # Polygonscan APIキー (Amoy用)
 POLYGONSCAN_API_KEY=YOUR_POLYGONSCAN_API_KEY
 
-# Etherscan APIキー (Sepolia用)
+# Etherscan API V2 キー（hardhat-verify が Amoy / Polygon の検証に使う）
 ETHERSCAN_API_KEY=YOUR_ETHERSCAN_API_KEY
 ENVFILE
 
@@ -208,19 +183,14 @@ pnpm test
 source .env
 
 # 残高を確認（cast コマンドを使用）
-# Amoyの場合
 cast balance $(cast wallet address $PRIVATE_KEY) --rpc-url $AMOY_RPC_URL
-
-# Sepoliaの場合
-cast balance $(cast wallet address $PRIVATE_KEY) --rpc-url $SEPOLIA_RPC_URL
 ```
 
 または、Explorer で確認:
 
 - Amoy: https://amoy.polygonscan.com/
-- Sepolia: https://sepolia.etherscan.io/
 
-**必要残高:** 最低 0.1 MATIC/ETH
+**必要残高:** 最低 0.1 MATIC
 
 ---
 
@@ -239,11 +209,9 @@ cast balance $(cast wallet address $PRIVATE_KEY) --rpc-url $SEPOLIA_RPC_URL
 // 5. GeoRelationalNFT (Fumi, GeoMath, GeoMetadataアドレスを引数に)
 ```
 
-⚠️ **注意:** Sepoliaのレガシー版は GeoMath/GeoMetadata を含みません。
-
 ### ステップ2: デプロイ実行
 
-#### Amoyにデプロイ (推奨)
+#### Amoyにデプロイ
 
 ```bash
 cd packages/contracts
@@ -253,16 +221,6 @@ AMOY_RPC_URL=$AMOY_RPC_URL \
 PRIVATE_KEY=$PRIVATE_KEY \
 POLYGONSCAN_API_KEY=$POLYGONSCAN_API_KEY \
 npx hardhat run scripts/deploy.ts --network amoy
-```
-
-#### Sepoliaにデプロイ (レガシー)
-
-```bash
-# Sepoliaにデプロイ
-SEPOLIA_RPC_URL=$SEPOLIA_RPC_URL \
-PRIVATE_KEY=$PRIVATE_KEY \
-ETHERSCAN_API_KEY=$ETHERSCAN_API_KEY \
-npx hardhat run scripts/deploy.ts --network sepolia
 ```
 
 **デプロイプロセス（約3-5分）:**
@@ -315,8 +273,6 @@ npx hardhat run scripts/deploy.ts --network sepolia
 
 ```bash
 packages/contracts/deployments/deployment-amoy-latest.json
-# または
-packages/contracts/deployments/deployment-sepolia-latest.json
 ```
 
 **内容:**
@@ -408,26 +364,6 @@ Successfully verified contract GeoRelationalNFT on the block explorer.
 https://amoy.polygonscan.com/address/0x28eb9A8971672943BDb75495e3dAed5A5c5F1caE#code
 ```
 
-### Sepoliaでの検証 (レガシー)
-
-Sepoliaのレガシー版は GeoMath/GeoMetadata を含まないため、検証コマンドが異なります：
-
-```bash
-# DateTime
-npx hardhat verify --network sepolia 0x896D253F8d5cc6E6A6f968F2E96cC1961Fe81119
-
-# Fumi (DateTimeアドレスのみ)
-npx hardhat verify --network sepolia \
-  0xc97efD70f1B0563FC4f09f64001639d6d1CE10fd \
-  0x896D253F8d5cc6E6A6f968F2E96cC1961Fe81119
-
-# GeoRelationalNFT (Fumi, DateTimeアドレスのみ)
-npx hardhat verify --network sepolia \
-  0x7b05Ae982330Ab9C3dBbaE47ec1AE8e7a32458b5 \
-  0xc97efD70f1B0563FC4f09f64001639d6d1CE10fd \
-  0x896D253F8d5cc6E6A6f968F2E96cC1961Fe81119
-```
-
 ### 検証結果の確認
 
 各コントラクトのExplorerページにアクセスして、「Contract」タブに緑色のチェックマークが表示されていることを確認してください。
@@ -454,7 +390,7 @@ Explorer上で「Read Contract」タブを開き、以下を確認：
 
 ```bash
 # Hardhat consoleを起動
-npx hardhat console --network amoy  # または --network sepolia
+npx hardhat console --network amoy
 ```
 
 ```javascript
@@ -482,8 +418,6 @@ await tx.wait();
 
 console.log('✅ Minted! Token ID:', 0);
 ```
-
-⚠️ **注意:** Sepoliaのレガシー版は **3レベルH3** (h3r7, h3r9, h3r12) を使用し、`weather`パラメータ、`to`パラメータがありません。
 
 ### ステップ3: TokenURIの確認
 
@@ -630,19 +564,6 @@ await contract.mint(
   h3r10,
   h3r12, // 4つ
 );
-
-// ❌ 間違い (3パラメータ - レガシー版)
-await contract.mint(
-  to,
-  lat,
-  lon,
-  elevation,
-  colorIndex,
-  message,
-  h3r7,
-  h3r9,
-  h3r12, // 3つ - Sepoliaのみ
-);
 ```
 
 ### TreeIndexエラー
@@ -736,7 +657,6 @@ graph init --from-contract 0x28eb9A8971672943BDb75495e3dAed5A5c5F1caE \
 ## 参考リンク
 
 - **Amoy PolygonScan**: https://amoy.polygonscan.com/
-- **Sepolia Etherscan**: https://sepolia.etherscan.io/
 - **Alchemy Dashboard**: https://dashboard.alchemy.com/
 - **Polygon Faucet**: https://faucet.polygon.technology/
 - **Hardhat Docs**: https://hardhat.org/docs

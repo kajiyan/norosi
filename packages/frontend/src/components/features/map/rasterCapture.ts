@@ -123,9 +123,9 @@ export interface TileGrid {
 
 /**
  * Compute the tile grid (which tiles, where they draw, which are visible) for a
- * capture. Mirrors the current mint compositor: `ceil(size/256)+1` tiles per axis
- * (one extra tile total per axis to cover the two partial edge tiles), centre offset
- * so the requested lat/lng lands at canvas centre, X wrapped and Y clamped per tile.
+ * capture: `ceil(size/256)+1` tiles per axis (enough for any sub-tile offset), starting
+ * at the tile under the output's top-left edge, centre offset so the requested lat/lng
+ * lands at canvas centre, X wrapped and Y clamped per tile.
  */
 export function computeTileGrid(
   options: CaptureOptions & { pixelRatio?: number },
@@ -143,8 +143,12 @@ export function computeTileGrid(
 
   const centerTileX = Math.floor(center.x);
   const centerTileY = Math.floor(center.y);
-  const startTileX = centerTileX - Math.floor(tilesX / 2);
-  const startTileY = centerTileY - Math.floor(tilesY / 2);
+  // Start at the tile under the output's edge, not `centre - floor(tiles/2)`: with an
+  // even count (a 192px-tall card → 2 rows) that only covered the bottom edge when the
+  // centre sat in the upper part of its tile, leaving a transparent strip otherwise.
+  // Identical to the old start for odd counts (mint, ItemDetail).
+  const startTileX = Math.floor(center.x - widthLogical / 2 / TILE_LOGICAL);
+  const startTileY = Math.floor(center.y - heightLogical / 2 / TILE_LOGICAL);
 
   const centerPixelX = (center.x - centerTileX) * TILE_LOGICAL;
   const centerPixelY = (center.y - centerTileY) * TILE_LOGICAL;
@@ -181,8 +185,16 @@ export function computeTileGrid(
   };
 }
 
+/**
+ * CARTO serves raster tiles only with an API key (since 2026-09-25; without one every
+ * tile is an "API KEY REQUIRED" placeholder). The key is public by design: it is
+ * restricted to our hosts in the CARTO Basemaps dashboard.
+ */
+const CARTO_BASEMAPS_KEY = process.env.NEXT_PUBLIC_CARTO_BASEMAPS_KEY;
+
 function tileUrl(x: number, y: number, z: number): string {
-  return `https://basemaps.cartocdn.com/rastertiles/light_all/${z}/${x}/${y}@2x.png`;
+  const key = CARTO_BASEMAPS_KEY ? `?key=${encodeURIComponent(CARTO_BASEMAPS_KEY)}` : '';
+  return `https://basemaps.cartocdn.com/rastertiles/light_all/${z}/${x}/${y}@2x.png${key}`;
 }
 
 /**

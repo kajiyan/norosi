@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { cn } from '@/lib/cn';
@@ -14,25 +15,11 @@ import { CircleButton } from '@/components/ui/CircleButton';
 const Dialog = DialogPrimitive.Root;
 
 /**
- * Dialog Trigger Component
- *
- * Button that opens the dialog when clicked.
- */
-const DialogTrigger = DialogPrimitive.Trigger;
-
-/**
  * Dialog Portal Component
  *
  * Portals dialog content to document.body for proper layering.
  */
 const DialogPortal = DialogPrimitive.Portal;
-
-/**
- * Dialog Close Component
- *
- * Button that closes the dialog when clicked.
- */
-const DialogClose = DialogPrimitive.Close;
 
 /**
  * Dialog Overlay Component
@@ -81,6 +68,21 @@ interface DialogContentProps
  * - Shadow: 0px 9px 7px rgba(0,0,0,0.1)
  * - Close button: top-right corner with stone-600 border
  */
+function DialogCloseButton() {
+  const t = useTranslations('Common');
+  return (
+    <DialogPrimitive.Close asChild>
+      <CircleButton
+        icon={<CloseIcon />}
+        variant="white"
+        size="sm"
+        aria-label={t('close')}
+        className="absolute top-2 right-2 z-10"
+      />
+    </DialogPrimitive.Close>
+  );
+}
+
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
@@ -112,17 +114,7 @@ const DialogContent = React.forwardRef<
       {...props}
     >
       {children}
-      {showCloseButton && (
-        <DialogPrimitive.Close asChild>
-          <CircleButton
-            icon={<CloseIcon />}
-            variant="white"
-            size="sm"
-            aria-label="Close"
-            className="absolute top-2 right-2 z-10"
-          />
-        </DialogPrimitive.Close>
-      )}
+      {showCloseButton && <DialogCloseButton />}
     </DialogPrimitive.Content>
   </DialogPortal>
 ));
@@ -189,8 +181,6 @@ export {
   Dialog,
   DialogPortal,
   DialogOverlay,
-  DialogClose,
-  DialogTrigger,
   DialogContent,
   DialogHeader,
   DialogFooter,

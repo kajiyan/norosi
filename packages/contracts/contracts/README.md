@@ -12,7 +12,7 @@ contracts/
 │   ├── IFumi.sol                # SVG生成インターフェース
 │   ├── IGeoMath.sol             # 距離計算インターフェース
 │   ├── IGeoMetadata.sol         # メタデータインターフェース
-│   ├── IERC5521.sol             # Referable NFT標準
+│   ├── IERC5521.sol             # ERC-5521 仕様の IERC_5521 インターフェース
 │   ├── IERC4906.sol             # メタデータ更新拡張
 │   └── IDateTime.sol            # 日時変換インターフェース
 └── libraries/                    # ユーティリティライブラリ
@@ -37,7 +37,7 @@ contracts/
 GeoRelationalNFT
   ├─ ERC721                  # 基本NFT機能
   ├─ ERC721Enumerable        # トークン列挙機能
-  ├─ IERC5521                # 双方向参照NFT
+  ├─ IERC5521                # ERC-5521 仕様の IERC_5521 インターフェース
   ├─ IERC4906                # メタデータ更新イベント
   ├─ Ownable2Step            # アクセス制御（2段階所有権移転 / renounce 無効）
   ├─ Pausable                # 緊急停止機能
@@ -101,26 +101,26 @@ mapping(uint256 => uint256) private _textPtrMeta;
 - **長いメッセージ** (≥55バイト): SSTORE2でバイトコード化
 - **制限**: 最大54 UTF-8コードポイント
 
-**ERC-5521 Referable NFT実装**
+**ERC-5521（Referable NFT）の参照関係**
 
-双方向トークン参照関係の管理:
+仕様の`IERC_5521`インターフェースを実装する（`supportsInterface(0x74342b55)`はtrue）。外部コントラクトからの被参照通知（仕様の`TargetContract`）は意図して実装しない（`0x40997a20`にはfalse）。同一コントラクト内の親子の初期参照は親と子の双方に記録し、外部コントラクトのNFTへの参照は参照する側にだけ記録する:
 
 ```solidity
-// トークンAがトークンBを参照
+// ミント後に外部コントラクトのNFTへの参照を書く。参照する側だけに記録し、相手には通知しない。自コントラクト宛ては初期参照と同じ指定を除いてrevert
 setNodeReferring(addresses, tokenId, tokenIds);
 
-// トークンBがトークンAに参照される
+// 何も記録しない。外部宛てはno-op、自コントラクト宛ては初期参照と同じ指定を除いてrevert
 setNodeReferred(addresses, tokenId, tokenIds);
 
 // 参照情報の取得
 referringOf(address, tokenId);  // このトークンが参照するトークン
-referredOf(address, tokenId);   // このトークンを参照するトークン
+referredOf(address, tokenId);   // このトークンを参照するトークン。同一コントラクト内の子に限る
 ```
 
 - **初期参照の制約**: `mintWithChain`での参照は自コントラクト内のみ（ツリー構造の整合性のため）
 - **初期参照の保護**: `mintWithChain`で設定された初期参照は削除不可（歴史的系譜の保護）
-- **外部NFT対応**: ミント後に`setNodeReferring`で他のERC-5521コントラクトへの参照を追加可能
-- **権限モデル**: 参照元トークンのオーナーのみが参照を追加/削除可能（参照先の許可は不要）
+- **外部NFT対応**: ミント後に`setNodeReferring`で他コントラクトのNFTへの参照を追加・変更できる。相手がERC-165に対応し、参照先の`ownerOf`が成功すればよく、ERC-5521への対応は問わない。同じコントラクトをもう一度指定すると、そのコントラクトのtokenId一覧は追記ではなく上書きされる。記録は参照する側だけで、相手のコントラクトには通知しない
+- **権限モデル**: 外部NFTへの参照を書けるのは参照元トークンのオーナーと承認済みアドレスで、参照先の許可は不要
 - **安全な呼び出し**: ガス制限とデータサイズ制限で悪意あるコントラクトから保護
 
 詳細は「[Reference System Architecture](#-reference-system-architecture参照システムアーキテクチャ)」セクションを参照してください。
@@ -180,7 +180,7 @@ function totalDistanceOf(uint256 tokenId) returns (uint256) {
 
 - **パターン**: 古いトークンほど`totalDistance`が大きくなる
 - **世代追跡**: 親トークンの最大世代 + 1
-- **距離計算**: GeoMath.solのHaversine近似を使用
+- **距離計算**: GeoMath.solの大圏距離（Haversine）を使用
 
 #### 主要なState Variables
 
@@ -195,7 +195,7 @@ mapping(uint256 => uint256) private _tokenColorIndexes;  // 色インデック�
 mapping(uint256 => Packed54) private _textInline;        // インライン（≤54B）
 mapping(uint256 => uint256) private _textPtrMeta;        // SSTORE2ポインター
 
-// ERC-5521 参照関係
+// 参照関係（ERC-5521 の IERC_5521）
 mapping(address => mapping(uint256 => address[])) private _referringKeys;
 mapping(address => mapping(uint256 => mapping(address => uint256[]))) private _referringValues;
 mapping(address => mapping(uint256 => address[])) private _referredKeys;
@@ -213,10 +213,10 @@ mapping(uint256 => uint256) public tokenTreeIndex;       // 各トークンのTr
 // EIP-712
 mapping(address => uint256) private _nonces;             // リプレイ保護
 
-// 外部コントラクト（immutable）
-IFumi public immutable fumi;                             // SVG生成
-IGeoMath public immutable geoMath;                       // 距離計算
-IGeoMetadata public immutable geoMetadata;               // メタデータ
+// 外部コントラクト
+IGeoMath private immutable geoMath;                      // 距離計算（固定）
+address public renderer;                                 // tokenURI / contractURI を作る IGeoMetadata（差し替え可能）
+bool public rendererLocked;                              // lockRenderer() 後は差し替え不可
 ```
 
 #### ミント機能
@@ -353,11 +353,12 @@ int256 offset = (amp × sin × fade) / 1e10;
 **タイムスタンプフォーマット**
 
 ```solidity
-// DateTime.solを使用してUTCに変換
+// DateTime.sol で UTC の日時に変換し、英語の日付と UTC の時刻にする
 function formatTimestamp(uint256 timestamp) returns (string memory);
 
-// 出力例: "NOV. 30,2024 23:32"
-// MAY/JUN/JULのみピリオドなし
+// 出力例: "JUNE 9, 2026 05:39 UTC"、"SEPT. 30, 2026 23:59 UTC"
+// 月は MAY・JUNE・JULY だけ略さず、ほかはピリオド付きの略称（9 月は SEPT.）。日は 0 を付けない
+// DateTime の呼び出しに失敗したら revert する（代わりの文字は出さない）
 ```
 
 **カラーテーブル（14色）**
@@ -374,8 +375,8 @@ function getColorBytes(uint256 index) returns (bytes3);
 
 ```solidity
 function tokenSVG(TokenSVGParams memory params) returns (string memory) {
-  // 1. 12KBバッファを確保
-  bytes memory outBuf = new bytes(12_000);
+  // 1. 22,000バイトのバッファを確保（最大の入力で19,220バイト）
+  bytes memory outBuf = new bytes(22_000);
 
   // 2. ヘッダー（<svg>, <style>, <defs>）
   // 3. グラデーション定義（colorIndexとreferenceColorIndex）
@@ -396,11 +397,9 @@ function tokenSVG(TokenSVGParams memory params) returns (string memory) {
 
 ### 3. GeoMath.sol - 距離計算
 
-Haversine公式の近似実装で、2点間の地球表面距離を計算します。
+2点間の大圏距離を、Haversineの公式で計算します。NFT本体から差し替えられない参照で、リレーのたびに結果がオンチェーンに記録されるので、今のアプリが許す短い距離だけでなく、地球上のどの2点でも正しく出るようにしています（距離の上限はサーバー側の決まりで、あとから変わりえます）。
 
 #### アルゴリズム
-
-**簡略化Haversine（ピタゴラスの定理）**
 
 ```solidity
 function calculateDistance(
@@ -408,38 +407,30 @@ function calculateDistance(
     int256 lat2, int256 lon2
 ) returns (uint256) {
 
-    // 1. 緯度差の距離（単純）
-    latDistance = |Δlat| × 111,320m / 1e6
+    // 1. 経度差は近いほうへ（日付変更線をまたぐ場合）
+    |Δλ| が 180° を超えたら 360° − |Δλ|
 
-    // 2. 経度差の距離（緯度によるcos補正）
-    avgLat = (lat1 + lat2) / 2
-    cosLat ≈ 1 - (avgLat_rad)² / 2  // テイラー級数近似
-    lonDistance = |Δlon| × 111,320m × cosLat / 1e12
+    // 2. Haversine の a = sin²(c/2) と、その補数 b = cos²(c/2)（σ = φ1 + φ2）
+    //    どちらも「積の和」で、引き算がない。1 行目は sin²(Δφ/2) + cos φ1 cos φ2 sin²(Δλ/2) と同じ値
+    a = sin²(Δφ/2)·cos²(Δλ/2) + cos²(σ/2)·sin²(Δλ/2)
+    b = cos²(Δφ/2)·cos²(Δλ/2) + sin²(σ/2)·sin²(Δλ/2)
 
-    // 3. ピタゴラスの定理
-    distance = sqrt(latDistance² + lonDistance²)
+    // 3. 中心角の半分は、小さいほうから求める（地球の裏側の近くでも精度が落ちない）
+    c/2 = a ≤ b ? asin(√a) : π/2 − asin(√b)
+
+    // 4. 距離へ（R = 6,371,000m、メートルに四捨五入。違う座標どうしは最低 1m）
+    distance = 2 · R · (c/2)
 }
 ```
 
-**精度とトレードオフ**
+**精度と作り**
 
-- **近似手法**: 完全なHaversineではなくcosのテイラー級数
-- **適用範囲**: 短-中距離（< 1000km）で高精度、長距離でも実用的
-- **ガス効率**: 複雑な三角関数を避けることでガスコスト削減
-- **平方根**: ニュートン法による高速sqrt実装
-
-```solidity
-// ニュートン法による平方根
-function sqrt(uint256 x) returns (uint256) {
-  uint256 z = (x + 1) / 2;
-  uint256 y = x;
-  while (z < y) {
-    y = z;
-    z = (x / z + z) / 2;
-  }
-  return y;
-}
-```
+- **精度**: 浮動小数点で計算した値との差は1m以内（`test/libraries/GeoMath.test.ts`。乱数で作った地点の組、数mの距離、極、日付変更線、地球のちょうど裏側のまわり）。同じ整数演算を手元で再現し、160万組でも確かめた
+- **0mにならない**: 座標が違う2点は最低1m。0.5m未満のリレーでも「リレーされた」ことが距離に表れる（画像は距離が0かどうかで見た目を変える）
+- **アプリと同じ式**: 球の半径6,371,000mは、アプリがリレーの範囲を判定する`haversineDistance`と同じ。判定した距離と記録される距離が一致する
+- **固定小数点**: 18桁。`sin`・`cos`は[0, π/4]のテイラー級数で、それより上は`sin x = cos(π/2 − x)`に折り返す。`asin`は[0, 1/√2]のべき級数
+- **V1との違い**: V1は2点のあいだを平面とみなし、`cos`を2項で近似していた。東西方向の距離が高緯度で短く出て（ロンドンで-4%、北緯70°で-25%、81°以上は0）、日付変更線をまたぐ21kmが38,331kmになり、東京—ロンドンは19%長く出た
+- **ガス**: 10kmのリレーで約2万、大陸間で約6万
 
 ---
 
@@ -452,7 +443,8 @@ OpenSea互換の豊富なメタデータを生成します。
 **1. コンパクトな説明文生成**
 
 ```solidity
-function buildDescription(TokenMetadataParams calldata params) returns (string memory);
+// tokenURI(TokenView) の内部で使う（V2 では external ではなく内部関数）
+function _buildCompactDescription(TokenView calldata params) internal pure returns (string memory);
 
 // 出力例: "35.6789N,139.7274E 3776m G1 1r 0.0km"
 //         ↑座標      ↑標高   ↑世代 ↑参照数 ↑距離
@@ -472,56 +464,45 @@ function buildDescription(TokenMetadataParams calldata params) returns (string m
     { "trait_type": "Hemisphere", "value": "Northern" },
     { "trait_type": "Terrain", "value": "Peak" },
     { "trait_type": "Climate", "value": "Temperate" },
-    { "trait_type": "Rarity", "value": "EPC" }
+    { "display_type": "number", "trait_type": "Waves", "value": 3 },
+    { "trait_type": "Weather", "value": "Partly Cloudy" }
   ]
 }
 ```
 
-**3. レア度スコアリング（0-15ポイント）**
+**3. 煙と天気の属性**
+
+レア度（Rarity）の格付けはありません。属性は「記録されたこと・描かれていること」だけを述べます。
 
 ```solidity
-// 優先順位: 距離 > 参照数 > 地理的特徴
+// Waves: 画像に出る、このトークン自身の煙の波の数。Fumi の ownWaveCount() に問い合わせる
+// （下の段の煙はリレー元から受け継いだもので、数に含めない）
+リレーされた数 0〜4   → 3
+5〜9                 → 5
+10〜19               → 7
+20〜49               → 9
+50〜99               → 10
+100 以上             → 12
+// 天気の記録なし（13）でも同じ。灰色の煙が出て、リレーで育つ。出ないのは天気アイコンと Weather 属性だけ
+// （V1 は 13 を煙のない静止画像として描いていた）
 
-// 距離スコア (0-6点) - 最優先
-- > 3,000km: +6点（大陸間）
-- > 2,000km: +5点（国境超）
-- > 1,000km: +4点（地域間）
-- > 500km:   +2点（都市間）
-
-// 参照数スコア (0-4点)
-- ≥ 100参照: +4点（伝説的）
-- ≥ 50参照:  +3点（エリート）
-- ≥ 20参照:  +2点（高）
-- ≥ 10参照:  +1点（中）
-- ≥ 5参照:   +1点（低）
-
-// 標高スコア (0-3点)
-- > 5,000m or < -1,000m: +2点
-- ≥ 8,000m or ≤ -10,000m: +1点（ボーナス）
-
-// 世代・特別ボーナス (0-2点)
-- ≥ 50世代: +1点（古代の系譜）
-- 極地（±85°）: +1点
-- 世代0（ジェネシス）: +1点
-```
-
-**レア度ティア**
-
-```
-合計スコア → ティア
-10+ → MTH  (Mythic)
-8-9 → LGD  (Legendary)
-5-7 → EPC  (Epic)
-3-4 → RARE (Rare)
-0-2 → CMN  (Common)
+// Weather: 色のもとになった天気（colorIndex 0〜12）。13（天気の記録なし）のときは属性を出さない。
+//          コントラクトは「観測した天気」と「代わりの値」を区別できないので、代わりの値を
+//          入れないのは署名サーバーの役目。天気（か標高）を取得できなかったときは署名せず、
+//          ミントを断る（2026-11-18、#440）。それより前は 13 で署名していた（#427）。
+//          さらに前は季節の既定値（冬は13、それ以外は1か2）で署名していた
+0 Clear Sky / 1 Mainly Clear / 2 Partly Cloudy / 3 Overcast / 4 Drizzle / 5 Slight Rain /
+6 Moderate Rain / 7 Freezing Rain / 8 Heavy Rain / 9 Thunderstorm / 10 Heavy Thunderstorm /
+11 Snow / 12 Fog
 ```
 
 **4. 地理的分類**
 
 ```solidity
+// 標高は1m単位に「切り下げ」てから使う（0より上も下も小さいほうへ。3776.9m → 3776、-0.4m → -1）。
+// Elev(m)・説明文・地形タイプが同じ値を使うので、海面下のトークンは必ず負の標高で表示される
 // 地形タイプ
-< -1,000m:  "Deep Ocean"
-< 0m:       "Ocean"
+< 0m:       "Below Sea Level"  // 海面より低い陸地（海抜ゼロメートル地帯など）
 < 500m:     "Lowland"
 < 2,000m:   "Hills"
 < 5,000m:   "Mountain"
@@ -593,17 +574,17 @@ function safeStaticCall(
 
 **保護メカニズム**
 
-- **ガス制限**: 外部呼び出しに最大ガスを設定（DoS攻撃防止）
+- **ガス制限**: 外部呼び出しに最大ガスを設定（DoS攻撃防止）。上限であって保証ではない: 渡せるのは呼び出し側に残っているガスの 63/64 まで（EIP-150）。ガスが少ない状態で別のコントラクトから呼ばれると、ふつうは呼び出し全体がガス切れで失敗するが、相手の処理が重い（約 55,000 ガス以上）ときは、相手だけが失敗して「答えなし」（空の配列・0）が返ることがある
 - **戻りデータ制限**: 大量データ返却によるメモリ枯渇を防止
 - **手動コピー**: `returndatacopy`でデータサイズを制御
 
 **使用例**
 
 ```solidity
-// ERC-5521の外部コントラクト呼び出し
+// 外部コントラクトへの読み取り専用の呼び出し。referringOf / referredOf の照会などで、書き込みや通知はしない
 (bool success, bytes memory data) = target.safeStaticCall(
-    EXTERNAL_CALL_GAS_LIMIT,  // 15,000 gas
-    MAX_COPY_BYTES,           // 512 bytes
+    EXTERNAL_READ_GAS_LIMIT,  // 100,000 gas
+    EXTERNAL_READ_MAX_BYTES,  // 4,096 bytes
     encodedData
 );
 ```
@@ -614,7 +595,7 @@ function safeStaticCall(
 
 ### 参照関係の設計哲学
 
-GeoRelationalNFTの中核となる参照システムは、**ツリー構造による系譜追跡**と**外部NFTとの相互運用**の両立を実現します。
+GeoRelationalNFTの中核となる参照システムは、**ツリー構造による系譜追跡**と**外部NFTへの片方向の参照**を両立します。外部コントラクトからの被参照通知（ERC-5521の`TargetContract`、`setNodeReferredExternal`）は意図して受け付けません。仕様ではこの通知に認証がなく、誰でも「あなたのトークンを参照した」と書き込めるためです。
 
 #### 1. 初期参照とツリー構造
 
@@ -754,10 +735,9 @@ function setNodeReferring(
    - **アナロジー**: Twitterで相手の許可なくフォローできる
 
 3. **外部コントラクトのトークン参照**
-   - **条件**: ERC-5521インターフェースをサポートしているか確認
-   - **ガス制限**: `INTERFACE_CHECK_GAS = 5000` で悪意あるコントラクトから保護
-   - **データ制限**: `MAX_COPY_BYTES = 512` で大量データ返却を防止
-   - **セーフティ**: `SafeExternalCall.safeStaticCall`で安全に呼び出し
+   - **条件**: `supportsInterface(0x01ffc9a7)`でERC-165への対応を確かめ、参照先トークンの`ownerOf`が成功することを確認する。ERC-5521への対応は確認せず、相手のコントラクトにも通知しない
+   - **ガス制限**: ERC-165の確認は`ERC165_CHECK_GAS = 30000`、`ownerOf`の確認は`OWNER_PROBE_GAS_LIMIT = 15000`。`isReferenceValid`も同じ2つの確認を、同じ順番・同じコードで行う（「有効」は「書き込み前の検証を今通る」という意味）。相手は呼び出した人が選んだコントラクトで、読み取り専用の呼び出しなので、悪意あるコントラクトにできるのはその人のガスを余分に使わせることだけ
+   - **読み取りの保護**: `referringOf` / `referredOf`で外部コントラクトを照会するときは、`SafeExternalCall.safeStaticCall`でガスを100,000、戻りデータを`EXTERNAL_READ_MAX_BYTES = 4096`バイトに制限する（ERC-5521の参照実装が、数件の参照を持つトークンについて答えられる大きさ）。答えを読み取る（デコードする）処理にも100,000ガスの上限がある。小さなデータでも読み取ると何十倍にも膨らむように作れるためで、上限がないと4,096バイトの答えで100万ガス以上を使わされる。悪意のある相手でも、呼び出し側の負担は最大で約35万ガスに収まる。この枠に収まらなかったとき（相手が失敗した、ガスが足りない、答えが4,096バイトを超えた、読み取りに上限以上かかった）は空の配列（`createdTimestampOf`は0）を返す。**空は「参照がない」ではなく「この枠では答えが得られなかった」**という意味なので、確かな答えが要るときは相手のコントラクトに直接問い合わせる。トークンが存在するかの確認（`ownerOf`）は別枠で、ガス15,000・戻りデータはコピーしない。`isReferenceValid`と、参照を追加するときの検証が同じ枠を使う
 
 **参照の削除制約**:
 
@@ -904,7 +884,7 @@ if (_treeCounter[tree] >= 1000) revert TooManyTokensInTree(); // ✅
 
 ### 5. **拡張性と相互運用性**
 
-- **ERC-5521**: 他のNFTとの双方向参照
+- **ERC-5521**: 仕様の`IERC_5521`インターフェースを実装する。同一コントラクト内の親子の初期参照は双方に記録し、外部NFTへは片方向の参照を記録する。`TargetContract`は実装しない
 - **ERC-4906**: マーケットプレイスへのメタデータ更新通知
 - **H3インデックス**: 標準的な地理検索プロトコル
 - **OpenSea互換**: 標準的なメタデータ形式
@@ -939,7 +919,7 @@ if (_treeCounter[tree] >= 1000) revert TooManyTokensInTree(); // ✅
    ├─ 距離計算: geoMath.calculateDistance()
    ├─ 世代更新: max(parent.generation) + 1
    ├─ 距離記録: _updateDistance(tree, gen, dist)
-   └─ ERC-5521: setNodeReferring() + setNodeReferred()
+   └─ 参照の記録: _initMintSelfEdge()で子のreferringと親のreferredの双方に書く
 
 5. イベント発火
    └─ emit FumiMinted(tokenId, to, from, message, h3r6, h3r8, h3r10, h3r12)
@@ -948,31 +928,26 @@ if (_treeCounter[tree] >= 1000) revert TooManyTokensInTree(); // ✅
 ### メタデータ生成プロセス
 
 ```
-1. tokenURI(tokenId) 呼び出し
+1. tokenURI(tokenId) 呼び出し（GeoRelationalNFT）
 
-2. データ取得
-   ├─ data = decodeTokenId(tokenId)
-   │   ├─ latitude, longitude（tokenIdからデコード）
-   │   ├─ elevation（mapping）
-   │   ├─ colorIndex（mapping）
-   │   ├─ tree（mapping）
-   │   └─ generation（mapping）
-   ├─ message = textOf(tokenId)
-   ├─ timestamp = _createdTimestamps[addr][tokenId]
-   ├─ totalDistance = totalDistanceOf(tokenId)
-   └─ refCount = _refCount[tokenId]
+2. データ取得: view = tokenView(tokenId)
+   ├─ latitude, longitude（tokenIdからデコード）
+   ├─ elevation, colorIndex, tree, generation, treeIndex（mapping）
+   ├─ message = textOf(tokenId)（エスケープしない生の文字列）
+   ├─ createdTimestamp, refCount, uniqueRefCount, totalDistance
+   └─ referenceColorIndex, parentRefCount（親がいれば親の値）
 
-3. SVG生成
-   └─ fumi.tokenSVG(params)
-       ├─ 12本の波パス生成
-       ├─ テキスト要素埋め込み
-       └─ Base64エンコード
-
-4. メタデータ構築
-   └─ geoMetadata.buildAttributes(params)
-       ├─ 座標フォーマット
-       ├─ レア度スコア計算
-       └─ JSON配列生成
+3. renderer.tokenURI(view) に丸ごと渡す（renderer = GeoMetadata）
+   ├─ fumi.tokenSVG(params)（ことばは保存されたまま渡す。並べるのもエスケープも Fumi が行う）
+   │   ├─ 波パス生成（3〜12本 + 親の波）
+   │   ├─ 天気アイコン（NOROSIIcons のパス）
+   │   └─ ことばを原稿用紙のマス（9列×6行）に並べる
+   │       ├─ 文字のあるマスごとに <tspan x y> を1つ出す（座標を1マスずつ書くので、どのブラウザでも同じ位置になる）
+   │       ├─ 1コードポイント＝1マス。ただし異体字セレクタ（U+FE0E / U+FE0F）と肌の色（U+1F3FB〜1F3FF）は前のマスに入る
+   │       ├─ 改行は次の行の先頭へ、空白・タブは空きマス（何も出さない）
+   │       ├─ & < > " ' をエスケープ、XML で使えない文字は置換
+   │       └─ 改行を入れると54マスに収まらないときは、改行を空きマス1つに置き換えて詰める（保存された文字を隠さない）
+   └─ 座標フォーマット、attributes の JSON 配列生成（煙の波の数・天気を含む）
 
 5. 最終JSON組み立て
    └─ Base64エンコードされたdata URIを返却
@@ -993,15 +968,33 @@ if (_treeCounter[tree] >= 1000) revert TooManyTokensInTree(); // ✅
 ### 外部呼び出しの保護
 
 ```solidity
-// ガス制限でDoS攻撃を防止
-uint256 constant EXTERNAL_CALL_GAS_LIMIT = 15000;
+// 外部コントラクトへの ERC-5521 の読み取り（referringOf / referredOf / createdTimestampOf）:
+// ガス制限でDoS攻撃を防止し、大量データ返却によるメモリ枯渇を防止
+uint256 constant EXTERNAL_READ_GAS_LIMIT = 100_000;
+uint256 constant EXTERNAL_READ_MAX_BYTES = 4096;
+uint256 constant EXTERNAL_DECODE_GAS_LIMIT = 100_000; // 答えを読み取る（デコードする）処理の上限
 
-// 大量データ返却によるメモリ枯渇を防止
-uint256 constant MAX_COPY_BYTES = 512;
-
-// ERC-165チェックでインターフェース確認
-uint256 constant INTERFACE_CHECK_GAS = 5000;
+// 外部のコントラクトへの2つの確認。isReferenceValid と、外部参照を書き込む前の検証
+// （setNode / setNodeReferring）が、同じ関数を同じ順番で呼ぶ
+uint256 constant ERC165_CHECK_GAS = 30000; // _supportsERC165: 32バイトの true が返ること
+uint256 constant OWNER_PROBE_GAS_LIMIT = 15_000; // _externalTokenExists: ownerOf が0でない32バイトで答えること
 ```
+
+- **形の違う答えは「いいえ」**: 呼び出しが失敗した、ガスが足りない、データが返らない、boolでない、持ち主がゼロアドレス（ERC-721ではそのトークンは存在しない）、のどれも「いいえ」として扱う。`isReferenceValid`はfalseを返し（revertしない）、書き込みは`NoERC165Support`か`ExternalTokenNotFound`で失敗する
+- **確かめる範囲**: ERC-165は`supportsInterface(0x01ffc9a7)`がtrueを返すことだけを見る（EIP-165の検出手順の前半。後半の「`0xffffffff`にはfalse」は見ない。V1と同じ）。何にでもtrueを返すコントラクトは通る。これらの確認は、間違えて参照を記録するのを防ぐためのもので、NFTのふりをするように作られたコントラクトは防げない
+- **V2より前との違い**: 以前の`isReferenceValid`は「`ownerOf`の呼び出しが成功したか」だけを、何も読み込んでいない状態で見ていた。そのため、ERC-165のないコントラクトや、どんな呼び出しにも空で成功を返すコントラクトを「有効」と答え、逆にプロキシ越しのトークンを書き込めるのに「無効」と答えることがあった
+
+`ownerOf`に必要なガスの実測値（`OWNER_PROBE_GAS_LIMIT`の根拠）:
+
+| 相手のコントラクト                                               |                                必要なガス |
+| ---------------------------------------------------------------- | ----------------------------------------: |
+| ふつうのERC-721（OpenZeppelin）、別のGeoRelationalNFT            |                            約2,600〜3,000 |
+| プロキシ越し（EIP-1167・ERC-1967・Beacon）。ERC-165の確認のあと  |                            約2,800〜3,500 |
+| まとめてミントした分の持ち主を1か所にだけ記録する方式（ERC721A） | 先頭は約4,600、1つ後ろごとに約2,200増える |
+
+15,000で足りるのは、ERC721Aの方式ならまとめてミントした分の5個目まで（プロキシ越しでも同じ）。V2より前のコントラクトは書き込み前の検証だけ5,000で、ERC721Aの2個目以降を参照に書けなかった（`isReferenceValid`はtrueを返すのに`ExternalTokenNotFound`で失敗した）。
+
+必要なガスは、その取引がすでに読んだ保存領域で変わる（一度読んだ場所は安くなる）。同じまとまりのトークンを1回の書き込みでいくつも指定したときや、アクセスリストつきの取引では、単独では15,000に収まらないトークンも書けることがある。ここはコントラクトの側では決められない。
 
 ### リプレイ攻撃の防止
 
@@ -1074,14 +1067,28 @@ for (uint256 i = 0; i < 12; i++) {
 }
 ```
 
-### 5. Immutable参照
+### 5. Immutable参照と、差し替えられる renderer
 
 ```solidity
-// 外部コントラクトをimmutableで宣言（SLOAD回避）
-IFumi public immutable fumi;
-IGeoMath public immutable geoMath;
-IGeoMetadata public immutable geoMetadata;
+// 距離計算は immutable（SLOAD回避）
+IGeoMath private immutable geoMath;
+
+// 表示（tokenURI / contractURI）を作るコントラクトだけは storage に置き、
+// オーナーが setRenderer() で差し替えられる。lockRenderer() で永久に固定できる（Issue #426）。
+address public renderer;
+bool public rendererLocked;
 ```
+
+V1 は画像まわりの参照がすべて immutable だったため、オンチェーンのフォントの不具合（#426）を直せなかった。V2 で差し替えられるのは表示だけで、持ち主・ミント・参照の状態は NFT 本体にあり、差し替えの影響を受けない。
+
+`setRenderer()` は、切り替える前に新しい renderer で画像を1枚試し描きする。
+
+- **試し描きの対象**: 最初にミントされたトークン（`tokenByIndex(0)`）。まだ1枚もないとき（配備時を含む）は、中身が空のトークン。
+- **失敗したとき**: `InvalidRenderer` で取り消され、renderer は変わらない。
+- **ガス**: 画像を1枚オンチェーンで描くので、約270万〜700万ガスかかる。ガス上限を手で低く指定しない。ガス切れも `InvalidRenderer` になるので、まずガス上限を疑う。
+- **確かめられないこと**: 試すのは1枚だけ。全トークンは、事前に `IGeoMetadata(候補).tokenURI(tokenView(id))` をオフチェーンで呼んで確かめる。
+- **同じ renderer を設定し直すとき**: 何も変えず、マーケットプレイス向けの更新イベント（`BatchMetadataUpdate`・`ContractURIUpdated`）だけを出し直す（コレクション画像を差し替えたあとなど）。試し描きはせず、`RendererUpdated` も出さない。`lockRenderer()` のあとでも、これだけはできる。
+- **試し描きがたどる範囲**: renderer → Fumi → DateTime・アイコン。Fumi は日付の変換に失敗したら代わりの文字を出さずに失敗するので、つなぎ先を間違えた DateTime もここで見つかる。
 
 ---
 
@@ -1180,7 +1187,7 @@ event UpdateNode(
 );
 ```
 
-**発火タイミング**: 参照関係が更新された時
+**発火タイミング**: 子トークンのミント時と、ミント後に`setNodeReferring` / `setNode`で参照を書いた時。ミント時に発火するのは子のUpdateNodeだけで、referredが増えた親については`ReferenceCreated`と`MetadataUpdate`を発火する
 **用途**: グラフデータの同期、リレーションシップ追跡
 
 ### MetadataUpdate (EIP-4906)
@@ -1240,50 +1247,55 @@ event MetadataUpdate(uint256 _tokenId);
 ### デプロイ順序
 
 ```bash
-1. DateTime.sol        # 依存なし
-2. GeoMath.sol         # 依存なし
-3. GeoMetadata.sol     # 依存なし
-4. Fumi.sol            # DateTime必要
-5. GeoRelationalNFT.sol # Fumi, GeoMath, GeoMetadata必要
+1. DateTime.sol         # 依存なし
+2. GeoMath.sol          # 依存なし
+3. NOROSIIcons.sol      # 依存なし
+4. Fumi.sol             # DateTime, NOROSIIcons 必要
+5. GeoMetadata.sol      # Fumi 必要（renderer）
+6. GeoRelationalNFT.sol # GeoMath, GeoMetadata 必要
 ```
 
 ### コンストラクタ引数
 
 ```solidity
 // Fumi.sol
-constructor(address _datetimeAddress)
+constructor(address _datetimeAddress, address _iconsAddress)
+
+// GeoMetadata.sol
+constructor(address fumi_)
 
 // GeoRelationalNFT.sol
 constructor(
-    address _fumi,
     address _geoMath,
-    address _geoMetadata
+    address renderer_,                 // GeoMetadata
+    address _initialAuthorizedSigner,
+    address _royaltyReceiver,
+    uint96 _royaltyFractionBps
 )
 ```
 
-### デプロイスクリプト例
+実際の配備は `scripts/deploy.ts`（`pnpm deploy:amoy` / `pnpm deploy:polygon`）を使う。手順は [`../DEPLOYMENT.md`](../DEPLOYMENT.md)。
 
-```typescript
-// 1. DateTime
-const DateTime = await ethers.getContractFactory('DateTime');
-const dateTime = await DateTime.deploy();
+---
 
-// 2. GeoMath
-const GeoMath = await ethers.getContractFactory('GeoMath');
-const geoMath = await GeoMath.deploy();
+## ✍️ ソースのコメントの決まり
 
-// 3. GeoMetadata
-const GeoMetadata = await ethers.getContractFactory('GeoMetadata');
-const geoMetadata = await GeoMetadata.deploy();
+配備するコントラクト（`contracts/test/` 以外の `.sol`）は Polygonscan で検証され、コメントを含むソースがずっと公開される。作品の一部なので、コメントには「配備したバイトコードがある限り正しい内容」だけを書く。
 
-// 4. Fumi
-const Fumi = await ethers.getContractFactory('Fumi');
-const fumi = await Fumi.deploy(dateTime.address);
+- **書かない:** issue・PR の番号、リポジトリのパス、日付、開発の経緯（「以前は」「V1 では」など）、アプリや署名サーバーなどチェーンの外の実装の説明。チェーンの外に頼ることは、「署名者が証明した値をこのコントラクトは確かめない」のように、コントラクトの前提として書く
+- **書く:** 公開する関数・イベント・エラー・状態の NatSpec。設計の理由・不変条件・上限・単位・安全性の `@dev`。わかりにくいコードの短い説明
+- **経緯や番号の置き場所:** この README・PR・git の履歴
+- **コメントだけを変えたとき:** コンパイルしたバイトコードが前後で同じことを確かめる。`hardhat.config.ts` は `bytecodeHash: 'none'` なので、末尾のコンパイラのバージョン（12 バイト）を除けば、コメントを変えてもバイトコードは変わらない
 
-// 5. GeoRelationalNFT
-const GeoRelationalNFT = await ethers.getContractFactory('GeoRelationalNFT');
-const geoNFT = await GeoRelationalNFT.deploy(fumi.address, geoMath.address, geoMetadata.address);
-```
+### 保守のための注記（`.sol` には書かないもの）
+
+- **アイコン:** `NOROSIIcons.sol` は生成ファイルで、手で直さない。`pnpm generate:icons`（`scripts/generate-icons.ts`、`fonts/Norosi-Regular.otf` の U+E900–U+E90C）で作り直す。`test/libraries/NOROSIIcons.test.ts` がフォントとの一致を確かめる
+- **画像の大きさ:** Fumi の出力の上限は 22,000 バイト。最大の画像（19,220 バイト）が収まることは `test/Fumi.test.ts` が確かめる。アイコン・SVG の雛形・日時の書式を変えたら流す
+- **ERC-5521:** ERC-165 id（`0x74342b55`）は `test/interfaces/IERC5521.test.ts` が仕様の関数シグネチャから確かめる。外部の読み取りの上限（100,000 gas・4,096 バイト）と、超えたときに空配列になることは `test/ERC5521.interop.test.ts` が確かめる
+- **距離:** GeoMath の地球半径 R = 6,371,000 m は、アプリの `haversineDistance`（`packages/frontend/src/utils/gpsUtils.ts` の `EARTH_RADIUS_M`）と同じ。チェーンに記録される距離とアプリが確かめた距離をそろえるため、変えるときは両方を変える
+- **天気:** colorIndex 0–12 は、アプリの天気の番号（`packages/frontend/src/lib/weather/weatherCodes.ts` が WMO の天気コードから決める）。GeoMetadata の英語の天気名は、アプリの名前と合わせる
+- **ことば:** Fumi のマスへの並べ方は、アプリの原稿用紙の入力（`packages/frontend/src/lib/genkouyoushiText.ts`）と同じ。配備した Fumi に合わせ続ける
+- **署名者が証明する値:** 署名サーバーは、天気・標高が取れないときは署名しない（2026-11-18、#440）。ことばは正しい UTF-8 のものだけに署名する。コントラクトはどちらも確かめない
 
 ---
 
@@ -1305,6 +1317,6 @@ Copyright (c) 2024 GeoRelationalNFT Team
 
 ---
 
-**デプロイメント情報**: テストネット (Amoy/Sepolia) は [DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md)、**Polygon Mainnet** は [DEPLOYMENT.md](../DEPLOYMENT.md)（Ledger 署名 — owner 鍵を `.env` に置かない。Issue #153）を参照してください。
+**デプロイメント情報**: テストネット (Amoy) は [DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md)、**Polygon Mainnet** は [DEPLOYMENT.md](../DEPLOYMENT.md)（Ledger 署名 — owner 鍵を `.env` に置かない。Issue #153）を参照してください。
 
 **プロジェクト全体のドキュメント**: ルートディレクトリの[CLAUDE.md](../../../CLAUDE.md)と[README.md](../../../README.md)を参照してください。

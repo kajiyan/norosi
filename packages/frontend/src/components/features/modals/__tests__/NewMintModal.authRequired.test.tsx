@@ -45,9 +45,6 @@ jest.mock('@/lib/slices/nftMapSlice', () => ({
 jest.mock('@/lib/slices/signalSlice', () => ({
   insertSignal: (s: unknown) => ({ type: 'signal/insert', payload: s }),
 }));
-jest.mock('@/lib/slices/appSlice', () => ({
-  setMintAnimationActive: (b: unknown) => ({ type: 'app/anim', payload: b }),
-}));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
 jest.mock('@/utils', () => ({
   calculateH3Indices: () => ({ h3r6: '', h3r8: '', h3r10: '', h3r12: '' }),
@@ -67,8 +64,10 @@ jest.mock('@/hooks/useMapPreCapture', () => ({
 
 const executeMintMock = jest.fn();
 const authenticateMock = jest.fn();
+const cancelAuthenticationMock = jest.fn();
 /* eslint-disable no-var */
 var mockIsAuthenticated = true;
+var mockIsAuthenticating = false;
 /* eslint-enable no-var */
 jest.mock('@/hooks', () => ({
   useMintingLogic: () => ({
@@ -78,7 +77,9 @@ jest.mock('@/hooks', () => ({
   }),
   useSiweAuth: () => ({
     isAuthenticated: mockIsAuthenticated,
+    isAuthenticating: mockIsAuthenticating,
     authenticate: authenticateMock,
+    cancelAuthentication: cancelAuthenticationMock,
     retryIssue: mockAuthRetryIssue,
   }),
 }));
@@ -98,6 +99,7 @@ let lastErrorDialogProps: {
   onRetry?: () => void | Promise<void>;
   errorMessage: string;
   retryIssue?: RetryableHttpClientFailure;
+  incident?: { source: string; id: string } | null;
   title?: string;
   actionLabel?: string;
 } | null = null;
@@ -112,6 +114,7 @@ jest.mock('@/components/features/MintErrorDialog', () => {
       isReauthenticating?: boolean;
       onRetry?: () => void | Promise<void>;
       retryIssue?: RetryableHttpClientFailure;
+      incident?: { source: string; id: string } | null;
       title?: string;
       actionLabel?: string;
     }) => {
@@ -122,6 +125,7 @@ jest.mock('@/components/features/MintErrorDialog', () => {
         onRetry: props.onRetry,
         errorMessage: props.errorMessage,
         retryIssue: props.retryIssue,
+        incident: props.incident,
         title: props.title,
         actionLabel: props.actionLabel,
       };
@@ -146,6 +150,9 @@ jest.mock('@/components/features/MintDialogContent', () => {
   const FormBody = (p: {
     text: string;
     canSubmit: boolean;
+    isSubmitting: boolean;
+    canCancel?: boolean;
+    onClose: () => void;
     onSubmit: () => void;
     onTextChange: (t: string) => void;
     onDraftStateChange?: (b: boolean) => void;
@@ -166,6 +173,12 @@ jest.mock('@/components/features/MintDialogContent', () => {
           }}
         />
         <button data-testid="submit" disabled={!p.canSubmit} onClick={p.onSubmit} />
+        {/* Same gate as the real Cancel button: usable while submitting only with canCancel. */}
+        <button
+          data-testid="cancel"
+          disabled={p.isSubmitting && !p.canCancel}
+          onClick={p.onClose}
+        />
       </div>
     );
   };
@@ -174,6 +187,9 @@ jest.mock('@/components/features/MintDialogContent', () => {
       isOpen: boolean;
       text: string;
       canSubmit: boolean;
+      isSubmitting: boolean;
+      canCancel?: boolean;
+      onClose: () => void;
       onSubmit: () => void;
       onTextChange: (t: string) => void;
       onDraftStateChange?: (b: boolean) => void;
@@ -189,6 +205,9 @@ jest.mock('@/components/features/MintDialogContent', () => {
         <FormBody
           text={props.text}
           canSubmit={props.canSubmit}
+          isSubmitting={props.isSubmitting}
+          canCancel={props.canCancel}
+          onClose={props.onClose}
           onSubmit={props.onSubmit}
           onTextChange={props.onTextChange}
           onDraftStateChange={props.onDraftStateChange}
@@ -214,6 +233,7 @@ describe('NewMintModal — AUTH_REQUIRED re-auth flow', () => {
     lastErrorDialogProps = null;
     mockReduxState = { gps: { latitude: 35.6789, longitude: 139.1234 } };
     mockIsAuthenticated = true;
+    mockIsAuthenticating = false;
     mockAuthRetryIssue = undefined;
     mockDispatch = jest.fn();
     (useAccount as jest.Mock).mockReturnValue({
@@ -253,6 +273,60 @@ describe('NewMintModal — AUTH_REQUIRED re-auth flow', () => {
     expect(authenticateMock).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByTestId('submit')).toBeInTheDocument()); // Codex P1
     expect(screen.queryByTestId('error-dialog')).not.toBeInTheDocument();
+  });
+
+  it('SIWE 署名待ち中の「やめる」は認証を取り消して無音で閉じる（エラーダイアログを出さない）', async () => {
+    // Unauthenticated submit → authenticate() never settles (the mobile deep link to MetaMask
+    // was dropped). Like the Provider, the mock flags the pending prompt only once asked.
+    mockIsAuthenticated = false;
+    authenticateMock.mockImplementation(() => {
+      mockIsAuthenticating = true;
+      return new Promise<boolean>(() => {});
+    });
+    const onClose = jest.fn();
+
+    render(<NewMintModal isOpen onClose={onClose} />);
+    act(() => {
+      typeMessage();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit'));
+    });
+    await waitFor(() => expect(authenticateMock).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('cancel')).toBeEnabled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('cancel'));
+    });
+
+    expect(cancelAuthenticationMock).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('error-dialog')).not.toBeInTheDocument();
+    expect(executeMintMock).not.toHaveBeenCalled();
+  });
+
+  it('署名待ちでない送信中は「やめる」が無効のまま（認証取消も close も起きない）', async () => {
+    // authenticate() pending but the Provider has NOT flagged a prompt (e.g. still fetching
+    // the nonce): the submit lock must hold exactly as before.
+    mockIsAuthenticated = false;
+    authenticateMock.mockReturnValue(new Promise<boolean>(() => {}));
+    const onClose = jest.fn();
+
+    render(<NewMintModal isOpen onClose={onClose} />);
+    act(() => {
+      typeMessage();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit'));
+    });
+    await waitFor(() => expect(authenticateMock).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByTestId('cancel')).toBeDisabled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('cancel'));
+    });
+    expect(cancelAuthenticationMock).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('after re-auth restores the form, only an EXPLICIT second submit re-invokes the mint (no auto-resubmit), retains the message, and succeeds', async () => {
@@ -379,7 +453,7 @@ describe('NewMintModal — AUTH_REQUIRED re-auth flow', () => {
     expect(screen.queryByTestId('error-dialog')).not.toBeInTheDocument();
   });
 
-  it('does NOT reopen the form if the account switches during re-auth (submitEpochRef fence)', async () => {
+  it('does NOT reopen the form if the account switches during re-auth (uiEpochRef fence)', async () => {
     executeMintMock.mockResolvedValue({
       success: false,
       error: 'We could not verify your session. Please reconnect your wallet and try again.',
@@ -430,6 +504,45 @@ describe('NewMintModal — AUTH_REQUIRED re-auth flow', () => {
     expect(screen.queryByTestId('submit')).not.toBeInTheDocument();
   });
 
+  it('reopens the form after re-auth even if the relay range moved meanwhile', async () => {
+    executeMintMock.mockResolvedValue({
+      success: false,
+      error: 'We could not verify your session. Please reconnect your wallet and try again.',
+      errorCode: 'AUTH_REQUIRED',
+    });
+    let resolveAuth!: (ok: boolean) => void;
+    authenticateMock.mockReturnValue(
+      new Promise<boolean>((r) => {
+        resolveAuth = r;
+      }),
+    );
+
+    const { rerender } = render(<NewMintModal isOpen onClose={jest.fn()} />);
+    act(() => {
+      typeMessage();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit'));
+    });
+    await waitFor(() => expect(screen.getByTestId('error-dialog')).toBeInTheDocument());
+
+    // Re-auth is pending in the wallet when a weather answer moves the relay range…
+    act(() => {
+      void lastErrorDialogProps!.onReauth!();
+    });
+    act(() => {
+      rerender(<NewMintModal isOpen onClose={jest.fn()} isParentInRange />);
+    });
+    await act(async () => {
+      resolveAuth(true);
+      await Promise.resolve();
+    });
+
+    // …the same wallet signed in, so the form comes back (one wallet request only).
+    expect(screen.getByTestId('submit')).toBeInTheDocument();
+    expect(screen.queryByTestId('error-dialog')).not.toBeInTheDocument();
+    expect(authenticateMock).toHaveBeenCalledTimes(1);
+  });
   it('keeps the mint form (and the typed message) on AUTH_UNAVAILABLE — no error dialog, retry via submit', async () => {
     // AUTH_UNAVAILABLE is a transient hold & retry (429/5xx/offline). Unlike a generic
     // failure it must NOT hide the form / open the Mint Failed dialog (which loses the
@@ -537,6 +650,52 @@ describe('NewMintModal — AUTH_REQUIRED re-auth flow', () => {
     expect(executeMintMock.mock.calls.length).toBe(submitCallsBefore);
   });
 
+  it('prefers the CURRENT 401 message and incident over stale auth retry-gate metadata', async () => {
+    // PR1B-2b regression (maintainer review): a leftover 429 gate on the
+    // provider must not override the message of a fresh 401 that carries its
+    // own incident. The gate stays visible as the countdown block; the primary
+    // description and the "Current mint request" ID belong to the 401.
+    const CURRENT_INCIDENT = {
+      source: 'server-body' as const,
+      id: '22222222-2222-4222-8222-222222222222',
+    };
+    executeMintMock.mockResolvedValueOnce({
+      success: false,
+      error: 'We could not verify your session. Please reconnect your wallet and try again.',
+      errorCode: 'AUTH_REQUIRED',
+      incident: CURRENT_INCIDENT,
+    });
+
+    const { rerender } = render(<NewMintModal isOpen onClose={jest.fn()} />);
+    act(() => {
+      typeMessage();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('submit'));
+    });
+    await waitFor(() => expect(screen.getByTestId('error-dialog')).toBeInTheDocument());
+
+    // Stale gate surfaces afterwards (e.g. cross-tab reconciliation lag).
+    mockIsAuthenticated = false;
+    mockAuthRetryIssue = {
+      status: 429,
+      errorCode: 'RATE_LIMIT_EXCEEDED',
+      message: 'Authentication is temporarily unavailable.',
+      incident: { source: 'server-header', id: '11111111-1111-4111-8111-111111111111' },
+      requiresManualRetry: true,
+      retry: { afterSeconds: 5, retryAtClientMs: Date.now() + 5_000, displayAtMs: Date.now() },
+    };
+    rerender(<NewMintModal isOpen onClose={jest.fn()} />);
+
+    expect(lastErrorDialogProps).toMatchObject({
+      // The CURRENT failure's message stays primary (it has its own incident)…
+      errorMessage: 'We could not verify your session. Please reconnect your wallet and try again.',
+      incident: CURRENT_INCIDENT,
+      // …while the gate still decorates the recovery action.
+      retryIssue: mockAuthRetryIssue,
+    });
+  });
+
   it('keeps the re-auth action when live rate-limit metadata is consumed during retry', async () => {
     const nowSpy = jest.spyOn(Date, 'now');
     let nowMs = 1_000;
@@ -572,6 +731,10 @@ describe('NewMintModal — AUTH_REQUIRED re-auth flow', () => {
       retryIssue: mockAuthRetryIssue,
       title: 'Authentication temporarily unavailable',
       actionLabel: 'Retry authentication',
+      // PR1B-2b regression: the gate's precise message (countdown semantics)
+      // must stay primary — not the generic "Authentication failed" text —
+      // because this failure carries no incident of its own.
+      errorMessage: 'Authentication is temporarily unavailable.',
     });
     expect(authenticateMock).toHaveBeenCalledTimes(1);
     expect(executeMintMock).not.toHaveBeenCalled();

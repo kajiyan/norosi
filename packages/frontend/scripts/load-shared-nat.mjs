@@ -25,7 +25,8 @@ export const BURST_TIMEOUT_MS = 30_000;
 
 // Fixed, non-personal synthetic coordinate. It is intentionally never included in output.
 const WEATHER_BODY = Object.freeze({ latitude: 35.681236, longitude: 139.767125 });
-// A seasonal fallback is valid product behavior, but not a healthy downstream calibration.
+// The fallback (source `seasonal_default`: colorIndex 13, "no weather recorded") is valid
+// product behavior, but not a healthy downstream calibration.
 const ALLOWED_SOURCES = new Set(['api', 'cache']);
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

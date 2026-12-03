@@ -16,6 +16,7 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useTranslations } from 'next-intl';
 import { useAccount, useSignMessage } from 'wagmi';
 import { useToast } from '@/components/ui/Toast';
 import { parseClientFailure, type RetryableHttpClientFailure } from '@/lib/api/retryIssue';
@@ -44,6 +45,11 @@ import {
   beginAuthSessionTransition,
   finishAuthSessionTransition,
 } from '@/lib/auth/authSessionFence';
+import {
+  beginMetaMaskRequest,
+  dismissMetaMaskHandoff,
+  retryMetaMaskHandoff,
+} from '@/lib/wallet/metaMaskHandoff';
 
 type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'temporarily_unavailable';
 
@@ -55,6 +61,15 @@ interface AuthContextValue {
   error: string | null;
   retryIssue: RetryableHttpClientFailure | null;
   authenticate: () => Promise<boolean>;
+  /**
+   * The user leaves the form while a SIWE attempt is pending (the mobile deep link to
+   * MetaMask was dropped). Releases the waiting `authenticate()` callers with false NOW.
+   * Before the wallet was asked (nonce still in flight) the attempt is abandoned; once the
+   * prompt exists it is kept: it stays answerable, a later signature signs the user in, and
+   * the next `authenticate()` for this wallet waits on the same request instead of stacking
+   * a second prompt (a request older than the nonce TTL is replaced instead).
+   */
+  cancelAuthentication: () => void;
   logout: () => Promise<void>;
   needsAuth: boolean;
 }
@@ -90,17 +105,43 @@ async function withAuthRequestTimeout<T>(
   }
 }
 
-function authErrorMessage(error: unknown): string {
+/**
+ * Key of the failure toast's copy under Errors.auth.failed: a client-side step, or the
+ * /api/auth/verify `code` when it has its own sentence (docs/i18n.md).
+ */
+type AuthFailureReason = 'default' | 'timeout' | 'nonceFetch' | 'NONCE_EXPIRED' | 'INTERNAL_ERROR';
+
+/** A failure whose toast copy is picked by `reason`; its English message is the toast's detail. */
+class AuthFailureError extends Error {
+  constructor(
+    message: string,
+    readonly reason: AuthFailureReason,
+  ) {
+    super(message);
+    this.name = 'AuthFailureError';
+  }
+}
+
+/**
+ * The English message (the en toast's detail, also stored in AuthContext.error) and the copy
+ * key. Raw wallet/library text reaches only the English toast; other locales show their own
+ * sentence. The retry-gate path does not come here: it stores the translated retry copy.
+ */
+function describeAuthError(error: unknown): { message: string; reason: AuthFailureReason } {
   if (
     typeof error === 'object' &&
     error !== null &&
     'name' in error &&
     error.name === 'AbortError'
   ) {
-    return 'Authentication request timed out';
+    return { message: 'Authentication request timed out', reason: 'timeout' };
   }
-  if (error instanceof SyntaxError) return 'Authentication failed';
-  return error instanceof Error ? error.message : 'Authentication failed';
+  if (error instanceof AuthFailureError) return { message: error.message, reason: error.reason };
+  if (error instanceof SyntaxError) return { message: 'Authentication failed', reason: 'default' };
+  return {
+    message: error instanceof Error ? error.message : 'Authentication failed',
+    reason: 'default',
+  };
 }
 
 interface AuthAttempt {
@@ -108,7 +149,40 @@ interface AuthAttempt {
   address: string;
   epoch: number;
   transitionId: number;
-  promise: Promise<boolean>;
+  /** The attempt itself: nonce → wallet signature → verify. It outlives a released waiter. */
+  settled: Promise<boolean>;
+  /** One per caller waiting on `settled`; each resolves that caller's promise with false. */
+  releases: Set<() => void>;
+  /** True from the moment the wallet is asked to sign: the prompt now exists in the wallet. */
+  signing: boolean;
+  /** MetaMask handoff token of the signature request (beginMetaMaskRequest); null before signing. */
+  handoff: number | null;
+  /** When the nonce was requested: past the nonce TTL the attempt can no longer verify. */
+  startedAt: number;
+}
+
+/**
+ * How long a parked SIWE attempt (the user left the form, the wallet prompt is still
+ * pending) may be reused by the next authenticate() for the same wallet. Equal to the
+ * server's nonce TTL (lib/auth/hmacNonce.ts, server-only), after which its signature would
+ * be rejected anyway, so a fresh request is the only way forward.
+ */
+const PENDING_ATTEMPT_MAX_AGE_MS = 5 * 60 * 1000;
+
+/** A promise for one caller: ends with the attempt, or earlier (false) when the caller is released. */
+function waitOn(attempt: AuthAttempt): Promise<boolean> {
+  let release = () => {};
+  const released = new Promise<boolean>((resolve) => {
+    release = () => resolve(false);
+  });
+  attempt.releases.add(release);
+  return Promise.race([attempt.settled, released]);
+}
+
+/** Resolve every caller currently waiting on the attempt with false. */
+function releaseWaiters(attempt: AuthAttempt): void {
+  for (const release of attempt.releases) release();
+  attempt.releases.clear();
 }
 
 interface LogoutAttempt {
@@ -122,6 +196,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { address, isConnected } = useAccount();
   const { signMessageAsync } = useSignMessage();
   const { addToast } = useToast();
+  const t = useTranslations('Errors');
 
   const [status, setStatus] = useState<AuthStatus>('checking');
   const [authedAddress, setAuthedAddress] = useState<string | null>(null);
@@ -186,6 +261,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // finally block is idempotent and cannot interfere with a newer transition.
     finishAuthSessionTransition(active.transitionId);
     activeAuthAttemptRef.current = null;
+    // Release whoever awaits this attempt now, with false — on EVERY invalidation (wallet
+    // change, expiry, logout, a superseding authenticate), because the wallet may never
+    // answer a prompt the browser dropped. The late answer is fenced by isCurrent(). The
+    // "Open MetaMask" card for that request (and only that one) is stale too.
+    releaseWaiters(active);
+    if (active.handoff !== null) dismissMetaMaskHandoff(active.handoff);
   }, []);
 
   // A wallet signature promise is controlled by the external wallet and may never settle.
@@ -258,15 +339,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [applyStatus],
   );
 
-  // One-time legacy cleanup (pre-httpOnly-cookie era JWT in localStorage).
-  useEffect(() => {
-    try {
-      localStorage.removeItem('norosi_auth_token');
-    } catch {
-      /* noop */
-    }
-  }, []);
-
   // Mount + wallet identity change: immediately key local state to the new wallet, then
   // reconcile. A changed wallet also invalidates any pending auth attempt and cached status.
   useEffect(() => {
@@ -336,21 +408,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setIsAuthenticating(false);
         resetLocalAuth('unauthenticated');
         invalidateAuthStatus();
-        addToast({
-          type: 'warning',
-          message: 'Your session has expired. Please reconnect your wallet.',
-          duration: 8000,
-        });
+        addToast({ type: 'warning', message: t('auth.sessionExpired'), duration: 8000 });
       }
     };
     const interval = setInterval(check, EXPIRY_CHECK_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [status, addToast, resetLocalAuth, cancelActiveAuthAttempt]);
+  }, [status, addToast, t, resetLocalAuth, cancelActiveAuthAttempt]);
 
   const authenticate = useCallback((): Promise<boolean> => {
     const startAddress = addressRef.current;
     if (!startAddress || !isConnectedRef.current) {
-      addToast({ type: 'error', message: 'Please connect your wallet first' });
+      addToast({ type: 'error', message: t('wallet.connectFirst') });
       return Promise.resolve(false);
     }
 
@@ -370,7 +438,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const currentEpoch = actionEpochRef.current;
     const existing = activeAuthAttemptRef.current;
     if (existing && existing.address === normalizedAddress && existing.epoch === currentEpoch) {
-      return existing.promise;
+      // The same request (a parked one included): wait on it rather than stacking a second
+      // wallet prompt, and use this user tap to bring the wallet forward for it again. Past
+      // the nonce TTL it cannot succeed, so replace it instead.
+      if (Date.now() - existing.startedAt < PENDING_ATTEMPT_MAX_AGE_MS) {
+        if (existing.handoff !== null) retryMetaMaskHandoff(existing.handoff);
+        return waitOn(existing);
+      }
+      cancelActiveAuthAttempt();
     }
 
     const currentRetryIssue = retryIssueRef.current;
@@ -425,7 +500,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    const promise = (async (): Promise<boolean> => {
+    const attempt: AuthAttempt = {
+      id: attemptId,
+      address: normalizedAddress,
+      epoch: startEpoch,
+      transitionId,
+      settled: Promise.resolve(false), // replaced right below, before anyone can wait on it
+      releases: new Set(),
+      signing: false,
+      handoff: null,
+      startedAt: Date.now(),
+    };
+    attempt.settled = (async (): Promise<boolean> => {
       try {
         // Nonce + wallet signing happen OUTSIDE the lock (signing can wait on the user); only
         // verify + seed are serialized against an explicit logout.
@@ -434,8 +520,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const response = await fetch('/api/auth/nonce', { signal });
             if (response.status === 429 || response.status === 503) {
               const failure = await parseClientFailure(response, {
-                fallbackMessage:
-                  'Authentication is temporarily unavailable. Please retry when the wait ends.',
+                // Shown as-is by the mint error dialog, so it is the translated copy.
+                fallbackMessage: t('retry.auth'),
                 maxRetryAfterSeconds: 60,
                 fallbackRetryAfterSeconds: 60,
               });
@@ -446,20 +532,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 commitRetryIssue(failure);
                 throw new AuthRetryIssueError(failure);
               }
-              throw new Error('Failed to get nonce');
+              throw new AuthFailureError('Failed to get nonce', 'nonceFetch');
             }
             const data: unknown = await response.json();
             return { response, data };
           },
         );
-        if (!nonceResponse.ok) throw new Error('Failed to get nonce');
+        if (!nonceResponse.ok) throw new AuthFailureError('Failed to get nonce', 'nonceFetch');
         const nonce =
           typeof nonceData === 'object' &&
           nonceData !== null &&
           typeof (nonceData as { nonce?: unknown }).nonce === 'string'
             ? (nonceData as { nonce: string }).nonce
             : null;
-        if (!nonce) throw new Error('Failed to get nonce');
+        if (!nonce) throw new AuthFailureError('Failed to get nonce', 'nonceFetch');
         if (!isCurrent()) return false;
 
         const message = createSiweMessage(
@@ -468,6 +554,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           nonce,
           window.location.origin,
         );
+        // From here the prompt exists in the wallet: the SDK launch that follows belongs to
+        // this attempt, and a cancel now parks the attempt instead of abandoning it.
+        attempt.signing = true;
+        attempt.handoff = beginMetaMaskRequest();
         const signature = await signMessageAsync({ message });
         if (!isCurrent()) return false;
 
@@ -492,8 +582,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               verifyResponse = response;
               if (response.status === 429 || response.status === 503) {
                 const failure = await parseClientFailure(response, {
-                  fallbackMessage:
-                    'Authentication is temporarily unavailable. Please retry when the wait ends.',
+                  fallbackMessage: t('retry.auth'),
                   maxRetryAfterSeconds: 60,
                   fallbackRetryAfterSeconds: 60,
                 });
@@ -530,15 +619,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
 
           if (!verifyResponse.ok) {
-            let responseMessage: string | null = null;
-            if (
-              typeof verifyData === 'object' &&
-              verifyData !== null &&
-              typeof (verifyData as { message?: unknown }).message === 'string'
-            ) {
-              responseMessage = (verifyData as { message: string }).message;
-            }
-            throw new Error(responseMessage || 'Authentication failed');
+            const body =
+              typeof verifyData === 'object' && verifyData !== null
+                ? (verifyData as { message?: unknown; code?: unknown })
+                : {};
+            const responseMessage = typeof body.message === 'string' ? body.message : null;
+            throw new AuthFailureError(
+              responseMessage || 'Authentication failed',
+              body.code === 'NONCE_EXPIRED' || body.code === 'INTERNAL_ERROR'
+                ? body.code
+                : 'default',
+            );
           }
 
           // Runtime-validate the verify body at the network boundary (a TS cast does not check
@@ -588,11 +679,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAuthedAddress(verifiedAddress);
           setError(null);
           commitRetryIssue(null);
-          addToast({
-            type: 'success',
-            message: 'Successfully authenticated with wallet!',
-            duration: 5000,
-          });
+          addToast({ type: 'success', message: t('auth.signedIn'), duration: 5000 });
           return true;
         });
       } catch (e) {
@@ -609,28 +696,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setError(e.retryIssue.message);
           return false;
         }
-        const message = authErrorMessage(e);
+        const { message, reason } = describeAuthError(e);
         setError(message);
-        addToast({ type: 'error', message: `Authentication failed: ${message}`, duration: 8000 });
+        addToast({
+          type: 'error',
+          message: t(`auth.failed.${reason}`, { detail: message }),
+          duration: 8000,
+        });
         return false;
       } finally {
         finishAuthSessionTransition(transitionId);
+        // The wallet answered: the "Open MetaMask" card for this request has nothing left
+        // to open (a newer request's card is not ours to clear).
+        if (attempt.handoff !== null) dismissMetaMaskHandoff(attempt.handoff);
         if (activeAuthAttemptRef.current?.id === attemptId) {
           activeAuthAttemptRef.current = null;
           setIsAuthenticating(false);
         }
       }
     })();
+    activeAuthAttemptRef.current = attempt;
+    return waitOn(attempt);
+  }, [signMessageAsync, addToast, t, resetLocalAuth, cancelActiveAuthAttempt, commitRetryIssue]);
 
-    activeAuthAttemptRef.current = {
-      id: attemptId,
-      address: normalizedAddress,
-      epoch: startEpoch,
-      transitionId,
-      promise,
-    };
-    return promise;
-  }, [signMessageAsync, addToast, resetLocalAuth, cancelActiveAuthAttempt, commitRetryIssue]);
+  // The user leaves the form while an attempt is pending.
+  // - No wallet prompt yet (nonce still in flight): abandon the attempt, so no prompt pops
+  //   up after the form is gone.
+  // - Prompt already in the wallet (a dropped mobile deep link, reachable again through the
+  //   MetaMask handoff card): keep the request and release only the waiters. The next
+  //   authenticate() for this wallet waits on the SAME request instead of stacking a second
+  //   prompt, `isAuthenticating` stays true because the prompt is still pending, and a
+  //   signature arriving later signs the user in as usual.
+  const cancelAuthentication = useCallback(() => {
+    const active = activeAuthAttemptRef.current;
+    if (!active) return;
+    if (!active.signing) {
+      actionEpochRef.current += 1;
+      cancelActiveAuthAttempt();
+      setIsAuthenticating(false);
+      return;
+    }
+    releaseWaiters(active);
+    // Nobody may call authenticate() again: expire the parked request at the nonce TTL on
+    // our own, so its card and `isAuthenticating` do not outlive the request's usefulness.
+    const expiry = setTimeout(
+      () => {
+        if (activeAuthAttemptRef.current !== active) return;
+        actionEpochRef.current += 1;
+        cancelActiveAuthAttempt();
+        setIsAuthenticating(false);
+      },
+      Math.max(0, PENDING_ATTEMPT_MAX_AGE_MS - (Date.now() - active.startedAt)),
+    );
+    const clear = () => clearTimeout(expiry);
+    active.settled.then(clear, clear);
+  }, [cancelActiveAuthAttempt]);
 
   const logout = useCallback((): Promise<void> => {
     const existing = activeLogoutRef.current;
@@ -658,11 +778,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (!authoritativeAuthRef.current) {
             resetLocalAuth('unauthenticated');
             if (!result.confirmed) {
-              addToast({
-                type: 'warning',
-                message: 'Sign-out could not be confirmed. Please try again.',
-                duration: 8000,
-              });
+              addToast({ type: 'warning', message: t('auth.signOutUnconfirmed'), duration: 8000 });
             }
           }
           return;
@@ -670,12 +786,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         resetLocalAuth('unauthenticated');
         addToast(
           result.confirmed
-            ? { type: 'info', message: 'Logged out successfully', duration: 3000 }
-            : {
-                type: 'warning',
-                message: 'Sign-out could not be confirmed. Please try again.',
-                duration: 8000,
-              },
+            ? { type: 'info', message: t('auth.signedOut'), duration: 3000 }
+            : { type: 'warning', message: t('auth.signOutUnconfirmed'), duration: 8000 },
         );
       } finally {
         finishAuthSessionTransition(transitionId);
@@ -687,7 +799,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
     activeLogoutRef.current = { id: attemptId, epoch: logoutEpoch, transitionId, promise };
     return promise;
-  }, [addToast, resetLocalAuth, cancelActiveAuthAttempt]);
+  }, [addToast, t, resetLocalAuth, cancelActiveAuthAttempt]);
 
   const isAuthenticated =
     isConnected && status === 'authenticated' && sameAddress(authedAddress, address);
@@ -699,6 +811,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     error,
     retryIssue,
     authenticate,
+    cancelAuthentication,
     logout,
     needsAuth: isConnected && !isAuthenticated,
   };

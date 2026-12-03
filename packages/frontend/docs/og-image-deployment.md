@@ -25,7 +25,7 @@ open test.png
 **Requirements:**
 
 - A minted token on Polygon Amoy (the tokenId must exist on-chain)
-- Network access to the configured Polygon Amoy RPC (`RPC_URL`; when unset, OG generation falls back to a public RPC such as `rpc-amoy.polygon.technology` — Alchemy is not required)
+- Network access to the configured Polygon Amoy RPC (`RPC_URL`; when unset, OG generation falls back to the keyless public RPC `polygon-amoy-bor-rpc.publicnode.com` — Alchemy is not required)
 
 **Behavior:**
 
@@ -66,8 +66,10 @@ NOT add behaviors in the console (that drifts from IaC). Its server cache behavi
 already correct for OG images (`packages/infra/.sst/platform` → `ssr-site.ts`):
 
 - **Cache key includes all query strings** (`queryStringBehavior: "all"`), so the versioned
-  `/api/og/<tokenId>?v=<OG_RENDER_VERSION>` URL is part of the key — an `OG_RENDER_VERSION`
-  bump is a new edge object that refreshes automatically.
+  `/api/og/<tokenId>?v=<OG_RENDER_VERSION>-<first 8 hex digits of the contract address>` URL
+  (e.g. `?v=v2-cd33d337`, built by `ogImageUrlVersion` in `src/lib/og/version.ts`) is part of
+  the key — an `OG_RENDER_VERSION` bump, or a switch to a new contract, is a new edge object
+  that refreshes automatically.
 - **Origin Request Policy: Managed-AllViewerExceptHostHeader** — the viewer `Host` is
   deliberately NOT forwarded to the Lambda origin (forwarding it would break the Function URL).
 
@@ -114,13 +116,14 @@ aws s3 rm "s3://$BUCKET/og/" --recursive --exclude "*" --include "*/{tokenId}.pn
 # If CloudFront caches /api/og/* (see "CloudFront Configuration" above), also invalidate
 # the edge — an S3 delete alone leaves the CDN serving the old PNG until TTL. The cached
 # object carries the `?v=` query, so use a terminal wildcard to cover the query variants
-# (a queryless "/api/og/<id>" path does NOT match "/api/og/<id>?v=v2"):
+# (a queryless "/api/og/<id>" path does NOT match "/api/og/<id>?v=v2-cd33d337"):
 aws cloudfront create-invalidation --distribution-id <DIST_ID> --paths "/api/og/{tokenId}*"
 ```
 
 The next crawler request will regenerate it. (For a global re-render, bumping
 `OG_RENDER_VERSION` is simpler — it changes both the S3 key and the `?v=` URL, and SST's
-cache key includes query strings, so the CloudFront edge refreshes automatically.)
+cache key includes query strings, so the CloudFront edge refreshes automatically. A contract
+cutover needs nothing: the contract address is part of both the S3 key and the `?v=` value.)
 
 ## Troubleshooting
 

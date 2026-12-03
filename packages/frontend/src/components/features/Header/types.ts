@@ -69,11 +69,4 @@ export interface HeaderProps {
 
   /** Custom CSS class name */
   className?: string;
-
-  /**
-   * Experiment #169: when true, hide ALL wallet controls (Connect button AND the
-   * connected AccountDropdown). Used by research condition A to keep the
-   * participant unconnected. Defaults to false (normal app).
-   */
-  hideWalletControls?: boolean;
 }

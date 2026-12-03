@@ -1,13 +1,13 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { memo, useMemo } from 'react';
-import Link from 'next/link';
+import { Link } from '@/i18n/navigation';
 import { Token } from '@/types';
 import { Button } from '@/components/ui/Button';
-import { MapIcon, BranchIcon, BuyIcon } from '@/components/ui/Icons';
+import { MapIcon, BranchIcon, OpenSeaIcon } from '@/components/ui/Icons';
 import { buildCoordinateUrl } from '@/lib/coordinateUrl';
 import { buildOpenSeaUrl } from '@/lib/openSeaUrl';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
 
 interface ItemDetailLinksProps {
   token: Token;
@@ -24,17 +24,16 @@ const COORDINATE_ZOOM = 16;
  * Uses Button component with appropriate variants per Figma design
  */
 const ItemDetailLinksComponent: React.FC<ItemDetailLinksProps> = ({ token, chain, address }) => {
-  // Experiment #169: tree history navigation is reference visualization (C-only).
-  const { showReferenceVisualization } = useExperimentCondition();
-
+  const t = useTranslations('Item.links');
   // Convert coordinates from millionths of degree to degrees
   const latitude = parseFloat(token.latitude) / 1_000_000;
   const longitude = parseFloat(token.longitude) / 1_000_000;
 
   // Build URLs
   const coordinateUrl = useMemo(
-    () => buildCoordinateUrl(latitude, longitude, COORDINATE_ZOOM),
-    [latitude, longitude],
+    () =>
+      buildCoordinateUrl(latitude, longitude, COORDINATE_ZOOM, { selectTokenId: token.tokenId }),
+    [latitude, longitude, token.tokenId],
   );
 
   const historyUrl = useMemo(
@@ -48,18 +47,16 @@ const ItemDetailLinksComponent: React.FC<ItemDetailLinksProps> = ({ token, chain
   );
 
   return (
-    <nav className="item-detail-links" aria-label="Token actions">
+    <nav className="item-detail-links" aria-label={t('aria.nav')}>
       {/* View on Map - internal Link */}
       <Button asChild variant="default" size="md" fullWidth leftIcon={<MapIcon />}>
-        <Link href={coordinateUrl}>View on Map</Link>
+        <Link href={coordinateUrl}>{t('map')}</Link>
       </Button>
 
-      {/* View History - internal Link (#169: C-only) */}
-      {showReferenceVisualization && (
-        <Button asChild variant="default" size="md" fullWidth leftIcon={<BranchIcon />}>
-          <Link href={historyUrl}>View Tree History</Link>
-        </Button>
-      )}
+      {/* View History - internal Link */}
+      <Button asChild variant="default" size="md" fullWidth leftIcon={<BranchIcon />}>
+        <Link href={historyUrl}>{t('history')}</Link>
+      </Button>
 
       {/* View on OpenSea (external link) - plain <a> is fine */}
       <Button
@@ -70,9 +67,9 @@ const ItemDetailLinksComponent: React.FC<ItemDetailLinksProps> = ({ token, chain
         variant="default"
         size="md"
         fullWidth
-        leftIcon={<BuyIcon />}
+        leftIcon={<OpenSeaIcon />}
       >
-        View on OpenSea
+        {t('openSea')}
       </Button>
     </nav>
   );

@@ -44,6 +44,12 @@ export function useStableResizeObserver(
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDimensionsRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
 
+  // A ref that attaches on a later render (e.g. once a loading / indexing view gives
+  // way to the content) — the bounded rAF search below may have given up by then.
+  useEffect(() => {
+    if (ref.current && ref.current !== element) setElement(ref.current);
+  });
+
   // Check for ref.current changes using requestAnimationFrame
   // This is necessary because ref.current changes don't trigger re-renders
   useEffect(() => {

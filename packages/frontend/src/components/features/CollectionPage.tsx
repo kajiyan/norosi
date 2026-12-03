@@ -10,12 +10,17 @@ import { Button } from '@/components/ui/Button';
 import { UserIcon } from '@/components/ui/Icons/UserIcon';
 import { PlusIcon } from '@/components/ui/Icons/PlusIcon';
 import { getLayoutPadding } from '@/constants/layout';
+import { useLocale, useTranslations } from 'next-intl';
+import { getPathname } from '@/i18n/navigation';
 
 interface CollectionPageProps {
   address?: string;
 }
 
 export function CollectionPage({ address: externalAddress }: CollectionPageProps) {
+  const locale = useLocale();
+  const t = useTranslations('Collection');
+  const tErrorBoundary = useTranslations('Shell.errorBoundary');
   const {
     tokens,
     totalCount,
@@ -98,7 +103,7 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
           skipToMain();
         }}
       >
-        Skip to main content
+        {t('skipToMain')}
       </a>
 
       <header
@@ -114,19 +119,21 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
         <div className="max-w-7xl mx-auto">
           <div className="min-w-0 flex-1">
             <h1 className="text-xl font-bold text-gray-900 dark:text-white">
-              {isOwnCollection ? 'My Collection' : 'Collection'}
+              {isOwnCollection ? t('header.titleOwn') : t('header.title')}
             </h1>
             <div className="flex items-center justify-between mt-1">
               {targetAddress && (
                 <p className="flex items-center gap-1 text-gray-600 dark:text-gray-400 font-mono text-sm [text-box:trim-both_cap_alphabetic]">
                   <UserIcon size={16} className="text-gray-500" />
-                  <span className="sr-only">Wallet address: </span>
+                  <span className="sr-only">{t('header.aria.walletAddress')}</span>
                   {`${targetAddress.slice(0, 8)}...${targetAddress.slice(-6)}`}
                 </p>
               )}
               <p className="text-sm text-gray-500 dark:text-gray-400 font-mono">
-                <span className="font-medium">{totalCount}</span> NFT{totalCount !== 1 ? 's' : ''}{' '}
-                owned
+                {t.rich('header.owned', {
+                  count: totalCount,
+                  num: (chunks) => <span className="font-medium">{chunks}</span>,
+                })}
               </p>
             </div>
           </div>
@@ -143,7 +150,7 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
               aria-live="polite"
             >
               <div className="animate-spin rounded-full h-12 w-12 border-4 border-stone-500 border-t-transparent mb-4"></div>
-              <p className="text-gray-600 dark:text-gray-400">Loading your NFT collection...</p>
+              <p className="text-gray-600 dark:text-gray-400">{t('loading')}</p>
             </div>
           )}
 
@@ -160,24 +167,22 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
                     id="error-title"
                     className="text-lg font-semibold text-red-900 dark:text-red-100 mb-2"
                   >
-                    Failed to load NFT collection
+                    {t('error.title')}
                   </h2>
-                  <p className="text-red-700 dark:text-red-300 mb-4">
-                    We couldn&apos;t load your NFTs. This might be due to a network issue or server
-                    problem.
-                  </p>
+                  <p className="text-red-700 dark:text-red-300 mb-4">{t('error.body')}</p>
                   <div className="flex gap-3">
                     <button
                       onClick={retry}
+                      aria-label={t('error.aria.tryAgain', { count: retryCount })}
                       className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 dark:focus:ring-offset-red-900"
                     >
-                      Try Again ({retryCount}/3)
+                      {t('error.tryAgain', { count: retryCount })}
                     </button>
                     <button
                       onClick={() => window.location.reload()}
                       className="px-4 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded-md text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900"
                     >
-                      Reload Page
+                      {tErrorBoundary('reload')}
                     </button>
                   </div>
                 </div>
@@ -187,14 +192,15 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
                 className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-6 mb-8"
                 role="alert"
               >
+                {/* en keeps showing the raw message; ja shows generic guidance instead. */}
                 <p className="text-red-700 dark:text-red-300">
-                  Error loading collection: {error.message}
+                  {t('error.alert', { detail: error.message })}
                 </p>
                 <button
                   onClick={handleRetry}
                   className="mt-3 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2"
                 >
-                  Retry
+                  {t('error.retry')}
                 </button>
               </div>
             </ErrorBoundary>
@@ -205,14 +211,14 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
             <ErrorBoundary>
               <section aria-labelledby="nft-grid-title">
                 <h2 id="nft-grid-title" className="sr-only">
-                  NFT Collection Grid
+                  {t('grid.aria.title')}
                 </h2>
 
                 <MapCaptureProvider>
                   <div
                     className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
                     role="list"
-                    aria-label={`NFT collection containing ${tokens.length} of ${totalCount} NFTs`}
+                    aria-label={t('grid.aria.list', { shown: tokens.length, total: totalCount })}
                   >
                     {tokens.map((token) => (
                       <div key={token.id} role="listitem">
@@ -236,14 +242,11 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
                     {isLoadingMore ? (
                       <div className="flex items-center gap-2">
                         <div className="animate-spin rounded-full h-6 w-6 border-2 border-stone-500 border-t-transparent" />
-                        <span className="text-gray-600 dark:text-gray-400">
-                          Loading more NFTs...
-                        </span>
+                        <span className="text-gray-600 dark:text-gray-400">{t('loadingMore')}</span>
                       </div>
                     ) : (
                       <span className="sr-only">
-                        Scroll to load more NFTs. Currently showing {tokens.length} of {totalCount}{' '}
-                        NFTs.
+                        {t('grid.aria.loadMore', { shown: tokens.length, total: totalCount })}
                       </span>
                     )}
                   </div>
@@ -254,26 +257,30 @@ export function CollectionPage({ address: externalAddress }: CollectionPageProps
 
           {/* Empty State */}
           {!loading && (!tokens || tokens.length === 0) && !error && (
-            <section className="text-center py-16" aria-labelledby="empty-state-title">
+            <section className="text-center py-16 px-8" aria-labelledby="empty-state-title">
               <h2
                 id="empty-state-title"
                 className="text-2xl font-bold text-gray-900 dark:text-white mb-4"
               >
-                No NFTs yet
+                {t('empty.title')}
               </h2>
               {isOwnCollection ? (
                 <>
                   <p className="text-gray-500 dark:text-gray-400 mb-8 max-w-md mx-auto">
-                    You haven&apos;t minted any NFTs yet. Start creating your collection by minting
-                    your first location-based NFT.
+                    {t('empty.own')}
                   </p>
-                  <Button as="a" href="/" variant="default" leftIcon={<PlusIcon />}>
-                    Mint Your First NFT
+                  <Button
+                    as="a"
+                    href={getPathname({ href: '/', locale })}
+                    variant="default"
+                    leftIcon={<PlusIcon />}
+                  >
+                    {t('empty.mintFirst')}
                   </Button>
                 </>
               ) : (
                 <p className="text-gray-500 dark:text-gray-400 mb-8 max-w-md mx-auto">
-                  This address does not own any NOROSI NFTs.
+                  {t('empty.other')}
                 </p>
               )}
             </section>

@@ -1,0 +1,46 @@
+{
+  "skipToMain": "メインコンテンツに移動",
+  "header": {
+    "titleOwn": "マイコレクション",
+    "title": "コレクション",
+    "owned": "{count, plural, other {NFT <num>{count}</num>枚}}",
+    "aria": {
+      "walletAddress": "ウォレットアドレス："
+    }
+  },
+  "loading": "コレクションを読み込み中……",
+  "loadingMore": "続きを読み込み中……",
+  "error": {
+    "title": "コレクションを読み込めませんでした",
+    "body": "NFTを読み込めませんでした。通信状況かサーバーに問題がある可能性があります。",
+    "tryAgain": "もう一度（{count}/3）",
+    "alert": "コレクションを読み込めませんでした。もう一度お試しください。",
+    "retry": "もう一度試す",
+    "aria": {
+      "tryAgain": "もう一度試す（3回中{count}回目）"
+    }
+  },
+  "grid": {
+    "aria": {
+      "title": "NFT一覧",
+      "list": "NFT一覧（{total}枚中{shown}枚）",
+      "loadMore": "スクロールすると、続きを読み込みます。いまは{total}枚中{shown}枚を表示しています。"
+    }
+  },
+  "empty": {
+    "title": "まだNFTがない",
+    "own": "まだ、NFTを1枚もミントしていない。いまいる場所で最初の1枚をミントして、コレクションを始めよう。",
+    "mintFirst": "最初のNFTをミントする",
+    "other": "このアドレスは、NOROSIのNFTを持っていない。"
+  },
+  "card": {
+    "aria": {
+      "lineage": "つながりをたどる"
+    }
+  },
+  "fusen": {
+    "aria": {
+      "text": "ことば：{text}"
+    }
+  }
+}

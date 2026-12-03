@@ -39,6 +39,10 @@ export default defineConfig({
 
     // Ignore HTTPS errors for local development
     ignoreHTTPSErrors: true,
+
+    // The specs read English copy. Japanese is the default, so an en-US browser is sent
+    // to /en by the proxy's language detection on its first (external) page load.
+    locale: 'en-US',
   },
 
   // Configure projects for major browsers
@@ -71,25 +75,36 @@ export default defineConfig({
     //   },
     // },
 
+    // norosi-3d-smoke は Chromium 専用 launch 引数 (--use-angle) を前提とする
     // norosi-smoke-parity は「Chromium が GPU 実行する CSS 参照フィルタ」を
     // 基準にした WebGL 移植のパリティ契約 + Chromium 専用 launch 引数
     // (--use-angle) を前提とするため、非 Chromium プロジェクトでは除外する
+    // genkouyoushi-input は CDP で IME を注入するため Chromium 系のみ
+    // （Mobile Chrome = Android UA では走らせ、Android 分岐を実 UA で踏む）
     {
       name: 'webkit',
       use: { ...devices['Desktop Safari'] },
-      testIgnore: '**/norosi-smoke-parity.spec.ts',
+      testIgnore: [
+        '**/norosi-smoke-parity.spec.ts',
+        '**/norosi-3d-smoke.spec.ts',
+        '**/genkouyoushi-input.spec.ts',
+      ],
     },
 
     // Test against mobile viewports
     {
       name: 'Mobile Chrome',
       use: { ...devices['Pixel 5'] },
-      testIgnore: '**/norosi-smoke-parity.spec.ts',
+      testIgnore: ['**/norosi-smoke-parity.spec.ts', '**/norosi-3d-smoke.spec.ts'],
     },
     {
       name: 'Mobile Safari',
       use: { ...devices['iPhone 12'] },
-      testIgnore: '**/norosi-smoke-parity.spec.ts',
+      testIgnore: [
+        '**/norosi-smoke-parity.spec.ts',
+        '**/norosi-3d-smoke.spec.ts',
+        '**/genkouyoushi-input.spec.ts',
+      ],
     },
   ],
 

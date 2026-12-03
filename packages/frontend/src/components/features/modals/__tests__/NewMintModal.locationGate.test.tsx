@@ -23,9 +23,6 @@ jest.mock('@/lib/slices/nftMapSlice', () => ({
 jest.mock('@/lib/slices/signalSlice', () => ({
   insertSignal: (s: unknown) => ({ type: 'signal/insert', payload: s }),
 }));
-jest.mock('@/lib/slices/appSlice', () => ({
-  setMintAnimationActive: (b: unknown) => ({ type: 'app/anim', payload: b }),
-}));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
 jest.mock('@/utils', () => ({
   calculateH3Indices: () => ({ h3r6: '', h3r8: '', h3r10: '', h3r12: '' }),
@@ -48,7 +45,12 @@ jest.mock('@/hooks', () => ({
     loadingStage: 'idle',
     txConfirmed: false,
   }),
-  useSiweAuth: () => ({ isAuthenticated: false, authenticate: jest.fn() }),
+  useSiweAuth: () => ({
+    isAuthenticated: false,
+    isAuthenticating: false,
+    authenticate: jest.fn(),
+    cancelAuthentication: jest.fn(),
+  }),
   useEffectiveWeatherColorIndex: () => 1,
   useNorosiDialogAnimation: () => ({
     shouldMountNorosi: false,
@@ -56,16 +58,7 @@ jest.mock('@/hooks', () => ({
     isColorReady: false,
     gradientColors: [],
   }),
-  useNorosiScrollAnimation: () => ({
-    norosiRef: { current: null },
-    isNorosi2DReady: false,
-    hasInitialPosition: false,
-    hasAnimated: false,
-    setInitialPosition: jest.fn(),
-    startAnimation: jest.fn(),
-    reset: jest.fn(),
-    handleNorosi2DReady: jest.fn(),
-  }),
+  usePrefersReducedMotion: () => false,
 }));
 // useTargetChainSwitch is imported directly (not via '@/hooks'); stub it so this
 // test doesn't need a ToastProvider (the real hook calls useToast). This suite is

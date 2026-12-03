@@ -1,0 +1,159 @@
+{
+  "gps": {
+    "aria": {
+      "locate": "Get current GPS location"
+    },
+    "toast": {
+      "permission-denied": "Location access is blocked. Enable it in your browser's site settings, then tap the GPS button again.",
+      "permission-retryable": "Location access wasn't granted. Tap the GPS button and choose Allow if the prompt appears. If none appears, enable location in your browser's site settings.",
+      "permission-ambiguous": {
+        "ios-safari": "Location access wasn't granted. Tap the GPS button to retry. If no prompt appears, enable Safari Websites in iPhone Location Services.",
+        "ios-safari-26": "Location access wasn't granted. Tap the GPS button to retry. If no prompt appears, enable Safari Websites in iPhone Location Services.",
+        "ios-browser": "Location access wasn't granted. Tap the GPS button to retry. If no prompt appears, check this site's permission in your browser and enable your browser in iPhone Location Services.",
+        "macos-safari": "Location access wasn't granted. Tap the GPS button to retry. If no prompt appears, check Safari > Settings > Websites > Location.",
+        "macos-safari-26": "Location access wasn't granted. Tap the GPS button to retry. If no prompt appears, check Safari > Settings > Websites > Location.",
+        "generic": "Location access wasn't granted. Tap the GPS button to retry. If no prompt appears, enable location for this site in your browser's site settings."
+      },
+      "other": "Couldn't get your location. Tap the GPS button to retry."
+    }
+  },
+  "location": {
+    "status": {
+      "requesting": "Getting current location...",
+      "permission-denied": "Location access is blocked for this site.",
+      "permission-retryable": "Location access wasn't granted.",
+      "permission-ambiguous": "Location access wasn't granted.",
+      "timeout-unavailable": "Couldn't get your location.",
+      "unsupported": "Your browser doesn't support location."
+    },
+    "help": {
+      "permission-denied": "Enable location for this site in your browser's site settings (the icon next to the address bar), then tap Retry.",
+      "permission-retryable": {
+        "prompt": "Tap Retry, then choose Allow if the prompt appears.",
+        "settings": "If no prompt appears, enable location for this site in your browser's site settings."
+      },
+      "permission-ambiguous": "Tap Retry and choose Allow. If no prompt appears, check:"
+    },
+    "steps": {
+      "ios-safari": {
+        "site": "Safari: Page menu > Website Settings > Location > Allow",
+        "os": "iPhone: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App"
+      },
+      "ios-safari-26": {
+        "site": "Safari: Page menu > More > Website Settings > Location > Allow",
+        "os": "iPhone: Settings > Privacy & Security > Location Services > Safari Websites > While Using the App"
+      },
+      "ios-browser": {
+        "site": "Browser: check this site's location permission in your browser settings.",
+        "os": "iPhone: Settings > Privacy & Security > Location Services > your browser app > While Using the App"
+      },
+      "macos-safari": "Safari > Settings > Websites > Location > Allow",
+      "macos-safari-26": "Safari > Settings > Websites > Location > Allow",
+      "generic": "Browser: enable location for this site in the site settings next to the address bar."
+    },
+    "retry": "Retry",
+    "aria": {
+      "ready": "Current location ready"
+    }
+  },
+  "sight": {
+    "inSight": "I see it! Let's relay!",
+    "outOfSight": "Hmm... can't see it.",
+    "lightUp": "Let's send up a smoke signal!",
+    "edge": {
+      "signal": "Signal",
+      "you": "You"
+    }
+  },
+  "detail": {
+    "expired": "Expired",
+    "remainingHours": "{hours}h {minutes}m remaining",
+    "remainingMinutes": "{minutes}m remaining",
+    "tree": "#{treeId} - #{index} / 999",
+    "aria": {
+      "signal": "Signal detail panel",
+      "nft": "NFT detail panel",
+      "open": "View details: {text} (Tree #{treeId} - #{index} / 999)"
+    }
+  },
+  "marker": {
+    "fallback": "Gen {generation} • Tree {tree}",
+    "aria": {
+      "label": "{text} #{number}"
+    }
+  },
+  "controls": {
+    "nftError": "NFT load error: {error}"
+  },
+  "mapError": {
+    "loadFailed": "Failed to load the map",
+    "reload": "Reload page"
+  },
+  "errorBoundary": {
+    "title": {
+      "map": "Map encountered an error",
+      "marker": "NFT Marker encountered an error",
+      "cluster": "Cluster encountered an error",
+      "connection": "Connection Line encountered an error"
+    },
+    "body": {
+      "map": "There was a problem displaying the map. Please reload the page.",
+      "marker": "Skipping this NFT Marker and continuing.",
+      "cluster": "Skipping this Cluster and continuing.",
+      "connection": "Skipping this Connection Line and continuing."
+    },
+    "retry": "Retry",
+    "reload": "Reload Page"
+  },
+  "staticMap": {
+    "loadFailed": "Failed to load map",
+    "alt": "Map centered at {lat}, {lng} with zoom level {zoom}"
+  },
+  "retryBanner": {
+    "countdown": "Retry in {seconds}s.",
+    "inProgress": "Retry in progress.",
+    "actionRequired": "Additional action is required before retrying.",
+    "ready": "Ready to retry manually.",
+    "availableAt": " Available at <time>{label}</time>.",
+    "retrying": "Retrying…",
+    "weather": {
+      "title": "Weather",
+      "body": "Weather data is temporarily unavailable. Please try again when the retry button is enabled.",
+      "retry": "Retry weather",
+      "needWallet": "Connect your wallet to retry weather.",
+      "needLocation": "Wait for a valid location before retrying weather.",
+      "aria": {
+        "status": "Weather recovery status",
+        "group": "Weather service",
+        "waiting": "Weather service is temporarily unavailable. Manual retry is required.",
+        "loading": "Weather manual retry is in progress.",
+        "blocked": "Weather retry requires additional action. {reason}",
+        "ready": "Weather service is temporarily unavailable and is ready for manual retry."
+      }
+    },
+    "signals": {
+      "title": "Signals",
+      "body": "Map updates are temporarily unavailable. Please try again when the retry button is enabled.",
+      "retry": "Retry signals",
+      "needViewport": "Move the map to select a viewport before retrying signals.",
+      "aria": {
+        "status": "Signals recovery status",
+        "group": "Signals service",
+        "waiting": "Signals service is temporarily unavailable. Manual retry is required.",
+        "loading": "Signals manual retry is in progress.",
+        "blocked": "Signals retry requires additional action. {reason}",
+        "ready": "Signals service is temporarily unavailable and is ready for manual retry."
+      }
+    },
+    "aria": {
+      "region": "Service recovery",
+      "incident": "Incident ID: {id}."
+    }
+  },
+  "mapLibre": {
+    "aria": {
+      "map": "Map",
+      "marker": "Map marker"
+    }
+  }
+}

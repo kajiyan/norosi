@@ -7,7 +7,9 @@
  */
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { NextIntlClientProvider } from 'next-intl';
 import { useAccount } from 'wagmi';
+import { clientMessages } from '@/i18n/messages';
 import { tracker } from '@/lib/analytics';
 import type { Signal } from '@/types';
 import type { RetryableHttpClientFailure } from '@/lib/api/retryIssue';
@@ -42,9 +44,6 @@ jest.mock('@/lib/slices/nftMapSlice', () => ({
 jest.mock('@/lib/slices/signalSlice', () => ({
   insertSignal: (signal: unknown) => ({ type: 'signal/insert', payload: signal }),
 }));
-jest.mock('@/lib/slices/appSlice', () => ({
-  setMintAnimationActive: (active: boolean) => ({ type: 'app/anim', payload: active }),
-}));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
 jest.mock('@/utils', () => ({
   calculateH3Indices: () => ({ h3r6: '', h3r8: '', h3r10: '', h3r12: '' }),
@@ -67,7 +66,12 @@ jest.mock('@/hooks', () => ({
     loadingStage: 'idle',
     txConfirmed: false,
   }),
-  useSiweAuth: () => ({ isAuthenticated: true, authenticate: jest.fn() }),
+  useSiweAuth: () => ({
+    isAuthenticated: true,
+    isAuthenticating: false,
+    authenticate: jest.fn(),
+    cancelAuthentication: jest.fn(),
+  }),
 }));
 jest.mock('@/hooks/useTargetChainSwitch', () => ({
   useTargetChainSwitch: () => ({ onSwitchNetwork: jest.fn(), isSwitching: false }),
@@ -699,5 +703,62 @@ describe('NewMintModal — signal POST idempotency', () => {
     expect(randomUUIDMock).toHaveBeenCalledTimes(1);
     expect(signalInsertCalls()).toHaveLength(1);
     expect(tracker.track).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #50 PR9b: the dialog copy comes from the response `code`; English keeps the server text.
+describe('NewMintModal — Light post error copy by code', () => {
+  const jaMessages = clientMessages('ja');
+  const renderInJapanese = () =>
+    render(<NewMintModal isOpen onClose={jest.fn()} />, {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <NextIntlClientProvider locale="ja" messages={jaMessages}>
+          {children}
+        </NextIntlClientProvider>
+      ),
+    });
+  const blankMessage = () =>
+    response(400, {
+      error: 'Message cannot be empty after sanitization',
+      code: 'EMPTY_MESSAGE',
+      requestId: SERVER_INCIDENT_ID,
+    });
+
+  it('shows the code’s Japanese sentence instead of the server text', async () => {
+    fetchMock.mockResolvedValueOnce(blankMessage());
+
+    renderInJapanese();
+    await submitLight();
+
+    await waitFor(() => expect(screen.getByTestId('error-dialog')).toBeInTheDocument());
+    expect(mockLastErrorProps?.errorMessage).toBe(
+      '空白では、のろしを上げられません。ことばを綴って、もう一度お試しください。',
+    );
+  });
+
+  it('falls back to the generic Japanese sentence for a code without its own copy', async () => {
+    fetchMock.mockResolvedValueOnce(
+      response(400, {
+        error: 'parentId must be a non-empty string',
+        code: 'INVALID_REQUEST',
+        requestId: SERVER_INCIDENT_ID,
+      }),
+    );
+
+    renderInJapanese();
+    await submitLight();
+
+    await waitFor(() => expect(screen.getByTestId('error-dialog')).toBeInTheDocument());
+    expect(mockLastErrorProps?.errorMessage).toBe('のろしを上げられませんでした。');
+  });
+
+  it('keeps showing the server text in English', async () => {
+    fetchMock.mockResolvedValueOnce(blankMessage());
+
+    render(<NewMintModal isOpen onClose={jest.fn()} />);
+    await submitLight();
+
+    await waitFor(() => expect(screen.getByTestId('error-dialog')).toBeInTheDocument());
+    expect(mockLastErrorProps?.errorMessage).toBe('Message cannot be empty after sanitization');
   });
 });

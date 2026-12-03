@@ -1,8 +1,8 @@
 /**
  * Issue #227 — reproducible 6-contract deploy-gas baseline.
  *
- * Deploys the full production suite (DateTime → GeoMath → GeoMetadata →
- * NOROSIFont → Fumi → GeoRelationalNFT) to the in-process `hardhat` network in
+ * Deploys the full production suite (DateTime → GeoMath → NOROSIIcons → Fumi →
+ * GeoMetadata → GeoRelationalNFT) to the in-process `hardhat` network in
  * production order and prints each contract's `gasUsed`, the total, and a POL
  * cost projection across a range of effective gas prices. Then compares the
  * measured gas to the pinned on-chain figures in `deploy-gas.ts` and prints a
@@ -27,9 +27,6 @@ import hre, { ethers } from 'hardhat';
 import type { ContractFactory } from 'ethers';
 import { DEPLOY_GAS_LOCAL, DEPLOY_GAS_TOTAL } from './deploy-gas';
 
-// Mainnet chainName — reproduces the pinned GeoRelationalNFT figure exactly
-// (the Amoy "amoy" value is 36 gas lower; see deploy-gas.ts).
-const CHAIN_NAME = 'polygon';
 const ROYALTY_BPS = 250;
 
 // Coarse threshold that ignores the constructor-arg calldata difference between
@@ -89,49 +86,41 @@ async function main() {
     [],
   );
   const geoMath = await deployAndMeasure('GeoMath', await ethers.getContractFactory('GeoMath'), []);
-  const geoMetadata = await deployAndMeasure(
-    'GeoMetadata',
-    await ethers.getContractFactory('GeoMetadata'),
-    [],
-  );
-  const norosiFont = await deployAndMeasure(
-    'NOROSIFont',
-    await ethers.getContractFactory('NOROSIFont'),
+  const norosiIcons = await deployAndMeasure(
+    'NOROSIIcons',
+    await ethers.getContractFactory('NOROSIIcons'),
     [],
   );
   const fumi = await deployAndMeasure('Fumi', await ethers.getContractFactory('Fumi'), [
     dateTime.address,
-    norosiFont.address,
+    norosiIcons.address,
   ]);
+  const geoMetadata = await deployAndMeasure(
+    'GeoMetadata',
+    await ethers.getContractFactory('GeoMetadata'),
+    [fumi.address],
+  );
   const geoNFT = await deployAndMeasure(
     'GeoRelationalNFT',
     await ethers.getContractFactory('GeoRelationalNFT'),
-    [
-      fumi.address,
-      geoMath.address,
-      geoMetadata.address,
-      CHAIN_NAME,
-      signer.address,
-      royalty.address,
-      ROYALTY_BPS,
-    ],
+    [geoMath.address, geoMetadata.address, signer.address, royalty.address, ROYALTY_BPS],
   );
 
   const measured: Record<ContractName, bigint> = {
     DateTime: dateTime.gas,
     GeoMath: geoMath.gas,
-    GeoMetadata: geoMetadata.gas,
-    NOROSIFont: norosiFont.gas,
+    NOROSIIcons: norosiIcons.gas,
     Fumi: fumi.gas,
+    GeoMetadata: geoMetadata.gas,
     GeoRelationalNFT: geoNFT.gas,
   };
 
   const order: ContractName[] = [
     'DateTime',
     'GeoMath',
-    'GeoMetadata',
-    'NOROSIFont',
+    'NOROSIIcons',
     'Fumi',
+    'GeoMetadata',
     'GeoRelationalNFT',
   ];
   const total = order.reduce((acc, n) => acc + measured[n], 0n);

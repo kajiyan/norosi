@@ -9,12 +9,12 @@
     "test:coverage": "hardhat coverage",
     "deploy": "hardhat run scripts/deploy.ts",
     "deploy:localhost": "hardhat run scripts/deploy.ts --network localhost",
-    "deploy:sepolia": "hardhat run scripts/deploy.ts --network sepolia",
     "deploy:amoy": "hardhat run scripts/deploy.ts --network amoy",
     "deploy:polygon": "hardhat run scripts/deploy.ts --network polygon",
     "check:amoy": "hardhat run scripts/check-deploy-ready.ts --network amoy",
     "check:polygon": "hardhat run scripts/check-deploy-ready.ts --network polygon",
     "gas:baseline": "hardhat run scripts/gas-baseline.ts",
+    "generate:icons": "hardhat run scripts/generate-icons.ts --no-compile",
     "verify:amoy": "hardhat run scripts/verify-contracts.ts --network amoy",
     "verify:polygon": "hardhat run scripts/verify-contracts.ts --network polygon",
     "transfer-ownership:polygon": "hardhat transfer-ownership --network polygon",
@@ -24,14 +24,11 @@
     "format": "prettier --write 'contracts/**/*.sol'"
   },
   "dependencies": {
-    "@openzeppelin/contracts": "^5.0.1",
-    "solady": "^0.1.26"
+    "@openzeppelin/contracts": "^5.0.1"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-chai-matchers": "^2.0.3",
     "@nomicfoundation/hardhat-ethers": "^3.0.5",
-    "@nomicfoundation/hardhat-ignition": "^0.15.5",
-    "@nomicfoundation/hardhat-ignition-ethers": "^0.15.5",
     "@nomicfoundation/hardhat-ledger": "^1.2.2",
     "@nomicfoundation/hardhat-network-helpers": "^1.0.10",
     "@nomicfoundation/hardhat-toolbox": "^4.0.0",
@@ -47,6 +44,8 @@
     "h3-js": "^4.3.0",
     "hardhat": "^2.19.4",
     "hardhat-gas-reporter": "^1.0.9",
+    "opentype.js": "1.3.4",
+    "saxes": "6.0.0",
     "solhint": "^4.1.1",
     "solidity-coverage": "^0.8.5",
     "tsx": "^4.21.0",

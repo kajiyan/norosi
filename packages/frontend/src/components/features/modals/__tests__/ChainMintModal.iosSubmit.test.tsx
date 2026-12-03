@@ -61,9 +61,6 @@ jest.mock('@/lib/slices/nftMapSlice', () => ({
   selectSessionCutoffStatus: () => mockCutoffStatus,
   insertMintedTokenForSession: (t: unknown) => ({ type: 'nft/insert', payload: t }),
 }));
-jest.mock('@/lib/slices/appSlice', () => ({
-  setMintAnimationActive: (b: unknown) => ({ type: 'app/anim', payload: b }),
-}));
 jest.mock('@/lib/analytics', () => ({ tracker: { track: jest.fn() } }));
 jest.mock('@/utils', () => ({
   calculateH3Indices: () => ({ h3r6: '', h3r8: '', h3r10: '', h3r12: '' }),
@@ -96,7 +93,12 @@ jest.mock('@/hooks', () => ({
     transactionStatusUnknown: null,
     recheckTransactionStatus: jest.fn(),
   }),
-  useSiweAuth: () => ({ isAuthenticated: true, authenticate: authenticateMock }),
+  useSiweAuth: () => ({
+    isAuthenticated: true,
+    isAuthenticating: false,
+    authenticate: authenticateMock,
+    cancelAuthentication: jest.fn(),
+  }),
   useEffectiveWeatherColorIndex: () => 3,
 }));
 // useTargetChainSwitch is imported directly (not via '@/hooks'); stub it so this

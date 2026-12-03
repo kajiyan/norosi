@@ -1,7 +1,7 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
-import dynamic from 'next/dynamic';
 import { Token } from '@/types';
 import {
   useTokenDetail,
@@ -10,12 +10,11 @@ import {
   getPrefersReducedMotion,
 } from '@/hooks';
 import { useStableResizeObserver } from '@/hooks/useStableResizeObserver';
-import { ArrowLeftIcon } from '@/components/ui/Icons';
+import { HomeIcon } from '@/components/ui/Icons';
 import { MapCaptureProvider } from '../map';
 import { ItemDetailMap } from './ItemDetailMap';
+import { LazyNorosi2D } from '../Norosi2D/lazy';
 
-// Dynamic import with SSR disabled for Paper.js canvas component
-const Norosi2D = dynamic(() => import('../Norosi2D').then((mod) => mod.Norosi2D), { ssr: false });
 import { ItemDetailMetadata } from './ItemDetailMetadata';
 import { ItemDetailPaper } from './ItemDetailPaper';
 import { ItemDetailLinks } from './ItemDetailLinks';
@@ -23,14 +22,16 @@ import { ItemDetailTokenInfo } from './ItemDetailTokenInfo';
 import { ItemDetailActivity } from './ItemDetailActivity';
 import { ItemDetailReferredBy } from './ItemDetailReferredBy';
 import { ItemDetailReferringTo } from './ItemDetailReferringTo';
+import { ItemDetailIndexing } from './ItemDetailIndexing';
 import { TenHeader } from './TenHeader';
 import { TreeInfoBar } from './TreeInfoBar';
 import { getLayoutPadding, LAYOUT } from '@/constants/layout';
 import { generateItemDetailGradients, calculateReferredByHeight } from '@/lib/itemDetailGradients';
 import { logger } from '@/lib/logger';
-import Link from 'next/link';
+import { Link } from '@/i18n/navigation';
 import { useTimingTracker } from '@/hooks/useTimingTracker';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
+import { useTokenIndexing } from '@/hooks/useTokenIndexing';
+import { useAppSelector } from '@/lib/hooks';
 import './ItemDetail.css';
 
 import type { ActiveNftReference } from '@/lib/chain/activeNftReference';
@@ -53,14 +54,8 @@ interface ItemDetailPageProps {
  * 3. Action Buttons (using Button component)
  * 4. Activity History
  */
-/**
- * Experiment #169: the static (conditions A/B) detail graphic — a single neutral
- * (colorIndex-13 gray) band with zero waves and no animation. Provenance-independent.
- */
-const STATIC_DETAIL_GRADIENT: [string, string, string][] = [['#B2B2B2', '#B2B2B2', '#B2B2B2']];
-const STATIC_DETAIL_HEIGHT_RATIO = [1];
-
 export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) => {
+  const t = useTranslations('Item.page');
   // Canonical values for every child (links, referred-by/referring-to, data
   // fetching) — the same names the children always received.
   const { tokenId, chainSlug: chain, contractAddress: address } = nftReference;
@@ -142,25 +137,39 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
     200,
   );
 
-  const { token, activity, loading, activityLoading, activityError, error, notFound } =
-    useTokenDetail(tokenId);
+  const {
+    token,
+    activity,
+    loading,
+    activityLoading,
+    activityError,
+    error,
+    notFound,
+    refetch,
+    refetchActivity,
+  } = useTokenDetail(tokenId);
+  // Minted in this session (optimistic token in the map store): a subgraph miss is
+  // indexing lag, not a bad id — the hook then holds the loading state through it.
+  const justMinted = useAppSelector((state) =>
+    Object.values(state.nftMap.tokens).some((t) => t.tokenId === tokenId),
+  );
+  // Minted but not indexed yet → "rising" state instead of not-found (polls the subgraph).
+  const indexing = useTokenIndexing(nftReference, {
+    notFound,
+    hasToken: token !== null,
+    justMinted,
+    refetch,
+    refetchActivity,
+  });
 
   // Track time spent on detail view.
   // paramsRef inside useTimingTracker updates every render, so the unmount
   // event will contain the loaded token's tree_id (not the initial '').
   useTimingTracker('detail_view', { token_id: tokenId, tree_id: token?.tree?.treeId ?? '' });
 
-  // Experiment #169: reference visualization (prev/next chain, tree bar) is C-only,
-  // gated to the staging host. `referencesFetchEnabled` also waits for resolution so the
-  // chain is never fetched in A/B (or in the pre-resolution frame).
-  const { showReferenceVisualization, referencesFetchEnabled, forceStaticGraphic } =
-    useExperimentCondition();
-
   // Fetch referredBy chain (generations of tokens that reference this token)
   // Uses default maxDepth: Infinity to fetch entire chain
-  const { generations, loading: generationsLoading } = useReferredByChain(
-    referencesFetchEnabled ? token : null,
-  );
+  const { generations, loading: generationsLoading } = useReferredByChain(token);
 
   // Multi-band gradient generation with variable heights
   // Each band represents either the main content group or a generation of referredBy tokens
@@ -281,15 +290,29 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
     }
   }, [loading, generationsLoading, isContentStable, hasScrolledToMain]);
 
-  // Loading state
-  if (loading) {
+  if (indexing.indexing) {
+    return (
+      <div className="item-detail-page" style={getLayoutPadding()}>
+        <main className="item-detail-page__content">
+          <ItemDetailIndexing
+            tokenId={tokenId}
+            treeIndex={indexing.treeIndex}
+            stalled={indexing.stalled}
+          />
+        </main>
+      </div>
+    );
+  }
+
+  // Loading state (including the on-chain check behind a subgraph miss)
+  if (loading || indexing.checking) {
     return (
       <div className="item-detail-page" style={getLayoutPadding()}>
         <TenHeader />
         <main className="item-detail-page__content">
           <div className="item-detail-page__loading">
             <div className="animate-spin rounded-full h-12 w-12 border-4 border-stone-500 border-t-transparent mb-4" />
-            <div className="item-detail-page__loading-text">Loading token...</div>
+            <div className="item-detail-page__loading-text">{t('loading')}</div>
           </div>
         </main>
       </div>
@@ -302,10 +325,8 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
       <div className="item-detail-page" style={getLayoutPadding()}>
         <main className="item-detail-page__content">
           <div className="item-detail-page__error">
-            <h1 className="item-detail-page__error-title">Error</h1>
-            <p className="item-detail-page__error-message">
-              Failed to load token. Please try again.
-            </p>
+            <h1 className="item-detail-page__error-title">{t('error.title')}</h1>
+            <p className="item-detail-page__error-message">{t('error.body')}</p>
           </div>
         </main>
       </div>
@@ -318,13 +339,11 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
       <div className="item-detail-page" style={getLayoutPadding()}>
         <main className="item-detail-page__content">
           <div className="item-detail-page__not-found">
-            <h1 className="item-detail-page__not-found-title">Token Not Found</h1>
-            <p className="item-detail-page__not-found-message">
-              The token with ID {tokenId} could not be found.
-            </p>
+            <h1 className="item-detail-page__not-found-title">{t('notFound.title')}</h1>
+            <p className="item-detail-page__not-found-message">{t('notFound.body', { tokenId })}</p>
             <Link href="/" className="item-detail-back">
-              <ArrowLeftIcon size={16} />
-              Back to Home
+              <HomeIcon size={16} />
+              {t('notFound.back')}
             </Link>
           </div>
         </main>
@@ -339,47 +358,27 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
       {/* containerized={false} = fixed positioning, canvas stays in viewport while view.center shifts */}
       {/* scrollTargetSelector tracks content element position in viewport via getBoundingClientRect() */}
       {/* style={{ zIndex: 0 }} overrides default zIndex: -1 set by Norosi2D when containerized=false */}
-      {token &&
-        (forceStaticGraphic ? (
-          // #169 (A/B): static, provenance-independent graphic — no waves, no animation.
-          <Norosi2D
-            gradientColors={STATIC_DETAIL_GRADIENT}
-            groupHeightRatio={STATIC_DETAIL_HEIGHT_RATIO}
-            containerized={false}
-            scrollTargetSelector=".item-detail-page__content"
-            className="item-detail-page__wave-bg"
-            style={{ zIndex: 0 }}
-            linesCount={12}
-            strokeWidth={8}
-            lineSpread={0.08}
-            groupWaveCounts={[0]}
-            groupParentWaveCounts={[0]}
-            animate={false}
-          />
-        ) : (
-          gradientColors &&
-          heightRatios && (
-            <Norosi2D
-              gradientColors={gradientColors}
-              groupHeightRatio={heightRatios}
-              containerized={false}
-              scrollTargetSelector=".item-detail-page__content"
-              className="item-detail-page__wave-bg"
-              style={{ zIndex: 0 }}
-              linesCount={12}
-              strokeWidth={8}
-              lineSpread={0.08}
-              groupWaveCounts={mainWaveCounts}
-              groupParentWaveCounts={parentWaveCounts}
-            />
-          )
-        ))}
+      {token && gradientColors && heightRatios && (
+        <LazyNorosi2D
+          gradientColors={gradientColors}
+          groupHeightRatio={heightRatios}
+          containerized={false}
+          scrollTargetSelector=".item-detail-page__content"
+          className="item-detail-page__wave-bg"
+          style={{ zIndex: 0 }}
+          linesCount={12}
+          strokeWidth={8}
+          lineSpread={0.08}
+          groupWaveCounts={mainWaveCounts}
+          groupParentWaveCounts={parentWaveCounts}
+        />
+      )}
 
       {/* Sky/Heaven dot header - TEN (天) */}
       {/* Outside of contentRef - not included in Norosi2D virtual scroll calculation */}
       <TenHeader />
 
-      {showReferenceVisualization && token?.tree && token.tree.treeId !== '0' && (
+      {token?.tree && token.tree.treeId !== '0' && (
         <TreeInfoBar
           treeId={token.tree.treeId}
           totalTokens={parseInt(token.tree.totalTokens, 10) || 0}
@@ -389,19 +388,15 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
       )}
 
       <main ref={contentRef} className="item-detail-page__content">
-        {/* ReferredBy Chain Swiper (before map) - wrapped for height measurement.
-            Experiment #169: hidden in A/B (the ref'd wrapper stays mounted so height
-            measurement stays well-defined / ~0). */}
+        {/* ReferredBy Chain Swiper (before map) - wrapped for height measurement. */}
         <div ref={referredByRef}>
-          {showReferenceVisualization && (
-            <ItemDetailReferredBy
-              token={token}
-              chain={chain}
-              address={address}
-              onActiveTokensChange={handleActiveTokensChange}
-              onFirstRowHeightStable={handleFirstRowHeightStable}
-            />
-          )}
+          <ItemDetailReferredBy
+            token={token}
+            chain={chain}
+            address={address}
+            onActiveTokensChange={handleActiveTokensChange}
+            onFirstRowHeightStable={handleFirstRowHeightStable}
+          />
         </div>
 
         {/* Main sections group with padding */}
@@ -427,12 +422,9 @@ export const ItemDetailPage: React.FC<ItemDetailPageProps> = ({ nftReference }) 
           <ItemDetailActivity activity={activity} loading={activityLoading} error={activityError} />
         </div>
 
-        {/* ReferringTo section - tokens this token references (parents).
-            Experiment #169: hidden in A/B (ref'd wrapper stays mounted). */}
+        {/* ReferringTo section - tokens this token references (parents). */}
         <div ref={referringToRef}>
-          {showReferenceVisualization && (
-            <ItemDetailReferringTo token={token} chain={chain} address={address} />
-          )}
+          <ItemDetailReferringTo token={token} chain={chain} address={address} />
         </div>
       </main>
     </div>

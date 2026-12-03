@@ -8,7 +8,6 @@
 
 export type RateLimitRouteOperation =
   | 'weather'
-  | 'elevation'
   | 'auth-nonce'
   | 'auth-verify'
   | 'auth-status'

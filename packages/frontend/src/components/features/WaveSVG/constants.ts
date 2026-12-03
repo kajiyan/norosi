@@ -80,53 +80,14 @@ export const PARENT_WAVE_DY = '18.333';
 export const PARENT_STEP_SIZE = 133_333;
 
 // ============================================
-// SVG viewBox dimensions
+// SVG viewBox and stroke
 // ============================================
-
-/** SVG viewBox width */
-export const SVG_WIDTH = 400;
-
-/** SVG viewBox height */
-export const SVG_HEIGHT = 400;
 
 /** SVG viewBox string */
 export const SVG_VIEWBOX = '0 0 400 400';
 
-// ============================================
-// Animation timing (seconds)
-// ============================================
-
-/** Main wave animation duration */
-export const MAIN_ANIMATION_DURATION = 8;
-
-/** Parent wave animation duration */
-export const PARENT_ANIMATION_DURATION = 10;
-
-// ============================================
-// Stroke properties
-// ============================================
-
-/** Stroke dash array for wave animation */
-export const STROKE_DASHARRAY = '41 16';
-
-/** Stroke dash offset for main wave animation end state */
-export const STROKE_DASHOFFSET_MAIN = 456;
-
-/** Stroke dash offset for parent wave animation end state */
-export const STROKE_DASHOFFSET_PARENT = 228;
-
 /** Stroke width for wave paths */
 export const STROKE_WIDTH = 10;
-
-/** Stroke line cap style */
-export const STROKE_LINECAP = 'round';
-
-// ============================================
-// Parent wave opacity
-// ============================================
-
-/** Parent wave group opacity (Fumi.sol: 0.85) */
-export const PARENT_OPACITY = 0.85;
 
 // ============================================
 // Color table (matches Fumi.sol COLOR_TABLE)

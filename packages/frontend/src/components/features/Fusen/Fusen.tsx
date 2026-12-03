@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React from 'react';
 import { cn } from '@/lib/cn';
 import { FUSEN_CONFIG, FUSEN_SIZE_CONFIG } from './constants';
@@ -28,11 +29,14 @@ export const Fusen: React.FC<FusenProps> = ({
   size = 'default',
   interval = FUSEN_CONFIG.DEFAULT_INTERVAL,
   pageId = '#0 / #999',
+  footerEnd,
   autoScroll = true,
   onPageChange,
+  decorative = false,
   className,
   ...props
 }) => {
+  const t = useTranslations('Collection.fusen.aria');
   // サイズ設定を取得
   const sizeConfig = FUSEN_SIZE_CONFIG[size];
   // ページ遷移の状態管理
@@ -57,10 +61,14 @@ export const Fusen: React.FC<FusenProps> = ({
 
   return (
     <div
-      role="region"
-      aria-live="polite"
-      aria-label={`Text: ${text.slice(0, FUSEN_CONFIG.MAX_CHARS)}`}
-      aria-atomic="true"
+      {...(decorative
+        ? ({ 'aria-hidden': true } as const)
+        : ({
+            role: 'region',
+            'aria-live': 'polite',
+            'aria-label': t('text', { text: text.slice(0, FUSEN_CONFIG.MAX_CHARS) }),
+            'aria-atomic': true,
+          } as const))}
       className={cn(
         'bg-white border-2 border-[#57534e] border-solid box-border',
         'flex items-center p-1',
@@ -131,9 +139,14 @@ export const Fusen: React.FC<FusenProps> = ({
                 whiteSpace: 'pre',
               } as React.CSSProperties
             }
-            aria-live="polite"
+            aria-live={decorative ? undefined : 'polite'}
           >
             {pagingText}
+            {footerEnd && (
+              <span aria-hidden="true" className="ml-4">
+                {footerEnd}
+              </span>
+            )}
           </p>
         </div>
       </div>

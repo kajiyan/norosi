@@ -15,25 +15,18 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
+import { NextIntlClientProvider } from 'next-intl';
+import { clientMessages } from '@/i18n/messages';
 
 // アニメーション系フックは stub（RAF/timer 不要）。Norosi2D は描画しない。
 jest.mock('@/hooks', () => ({
   useEffectiveWeatherColorIndex: () => 1,
+  usePrefersReducedMotion: () => false,
   useNorosiDialogAnimation: () => ({
     shouldMountNorosi: false,
     isNorosiVisible: false,
     isColorReady: false,
     gradientColors: [],
-  }),
-  useNorosiScrollAnimation: () => ({
-    norosiRef: { current: null },
-    isNorosi2DReady: false,
-    hasInitialPosition: false,
-    hasAnimated: false,
-    setInitialPosition: jest.fn(),
-    startAnimation: jest.fn(),
-    reset: jest.fn(),
-    handleNorosi2DReady: jest.fn(),
   }),
 }));
 jest.mock('@/components/features/Norosi2D/Norosi2D', () => ({ Norosi2D: () => null }));
@@ -170,6 +163,9 @@ describe('MintDialogContent a11y (Issue #214)', () => {
       </Provider>,
     );
     expect(privacyDisclosure()).toHaveTextContent(PRIVACY_DISCLOSURE_ONCHAIN);
+    expect(screen.getByTestId('mint-gas-note')).toHaveTextContent(
+      'A small gas fee in POL applies.',
+    );
 
     rerender(
       <Provider store={store}>
@@ -177,6 +173,7 @@ describe('MintDialogContent a11y (Issue #214)', () => {
       </Provider>,
     );
     expect(privacyDisclosure()).toHaveTextContent(PRIVACY_DISCLOSURE_OFFCHAIN);
+    expect(screen.queryByTestId('mint-gas-note')).not.toBeInTheDocument();
   });
 
   it('privacy 開示の中に /privacy への "Read the Privacy Policy" リンクを含む (#156)', () => {
@@ -186,21 +183,24 @@ describe('MintDialogContent a11y (Issue #214)', () => {
       </Provider>,
     );
     const link = screen.getByRole('link', { name: 'Read the Privacy Policy' });
-    expect(link).toHaveAttribute('href', '/privacy');
+    expect(link).toHaveAttribute('href', '/en/privacy');
     expect(privacyDisclosure()).toContainElement(link);
   });
 
-  it('privacy リンクのクリックで onClose が呼ばれる（モーダルが /privacy を覆わない）', () => {
-    // modal state は root ClientLayout に常駐するため、ソフト遷移だけでは
-    // ダイアログが /privacy に被さったまま残る。リンクは遷移前に close する。
+  it('privacy リンクは新しいタブで開き、ダイアログと下書きを残す（onClose を呼ばない）', () => {
+    // /privacy にはダイアログへ戻る導線が無い。同じタブで開くと下書きが消えるため、新しいタブで開く。
     const onClose = jest.fn();
     render(
       <Provider store={readyStore()}>
         <MintDialogContent {...baseProps} onClose={onClose} />
       </Provider>,
     );
-    fireEvent.click(screen.getByRole('link', { name: 'Read the Privacy Policy' }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    const link = screen.getByRole('link', { name: 'Read the Privacy Policy' });
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).not.toHaveAttribute('aria-disabled');
+    // preventDefault されない = ブラウザが新しいタブで開く
+    expect(fireEvent.click(link)).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('送信中は privacy リンクの遷移をブロックし onClose も呼ばない（backdrop/Escape と同一不変条件）', () => {
@@ -219,22 +219,21 @@ describe('MintDialogContent a11y (Issue #214)', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('modifier クリック（新規タブ）ではダイアログと下書きを保持する（onClose を呼ばない）', () => {
-    // cmd/ctrl/shift/alt クリックは next/link がブラウザ既定（新規タブ）に委ねる。
-    // 現タブのダイアログを閉じると下書きも消えるため、onClose しない。
-    const onClose = jest.fn();
+  it('日本語: ラベル・開示文・ロケール付きのプライバシーリンク', () => {
     render(
-      <Provider store={readyStore()}>
-        <MintDialogContent {...baseProps} onClose={onClose} />
-      </Provider>,
+      <NextIntlClientProvider locale="ja" messages={clientMessages('ja')}>
+        <Provider store={readyStore()}>
+          <MintDialogContent {...baseProps} isWalletConnected={false} />
+        </Provider>
+      </NextIntlClientProvider>,
     );
-    const link = screen.getByRole('link', { name: 'Read the Privacy Policy' });
-    expect(link).not.toHaveAttribute('aria-disabled');
-    fireEvent.click(link, { metaKey: true });
-    fireEvent.click(link, { ctrlKey: true });
-    fireEvent.click(link, { shiftKey: true });
-    fireEvent.click(link, { button: 1 });
-    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'のろしを上げる' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'やめる' })).toBeInTheDocument();
+    expect(textarea()).toHaveAccessibleName('ことば');
+    expect(privacyDisclosure()).toHaveTextContent('24時間以内に自動で表示されなくなります。');
+    const link = screen.getByRole('link', { name: 'プライバシーポリシー' });
+    expect(link).toHaveAttribute('href', '/privacy');
+    expect(privacyDisclosure()).toContainElement(link);
   });
 });
 
@@ -249,6 +248,7 @@ describe('RelayMintDialogContent a11y (Issue #214)', () => {
     isSubmitting: false,
     isOnChain: true,
     refTokenId: '123',
+    parentToken: null,
     parentColorIndex: 1,
     newColorIndex: 2,
     parentRefCount: 0,
@@ -256,6 +256,23 @@ describe('RelayMintDialogContent a11y (Issue #214)', () => {
     onSwitchNetwork: jest.fn(),
     isSwitching: false,
   };
+
+  it('日本語: 消えるのろしからのリレーは内部 ID を出さず、NFT からのリレーは #ID を出す', () => {
+    const renderJa = (refTokenId: string) =>
+      render(
+        <NextIntlClientProvider locale="ja" messages={clientMessages('ja')}>
+          <Provider store={readyStore()}>
+            <RelayMintDialogContent {...baseProps} isOnChain={false} refTokenId={refTokenId} />
+          </Provider>
+        </NextIntlClientProvider>,
+      );
+    const { unmount } = renderJa('sig_1760262149000_a1b2c3d4e5f6');
+    expect(screen.getByText('消えるのろしからリレー')).toBeInTheDocument();
+    expect(screen.queryByText(/sig_/)).not.toBeInTheDocument();
+    unmount();
+    renderJa('123');
+    expect(screen.getByText(/からリレー$/)).toHaveTextContent('#123からリレー');
+  });
 
   it('textarea にアクセシブルネームと instruction 説明が結び付く', () => {
     render(
@@ -300,6 +317,9 @@ describe('RelayMintDialogContent a11y (Issue #214)', () => {
       </Provider>,
     );
     expect(privacyDisclosure()).toHaveTextContent(PRIVACY_DISCLOSURE_ONCHAIN);
+    expect(screen.getByTestId('mint-gas-note')).toHaveTextContent(
+      'A small gas fee in POL applies.',
+    );
 
     rerender(
       <Provider store={store}>
@@ -308,6 +328,7 @@ describe('RelayMintDialogContent a11y (Issue #214)', () => {
     );
     // #312: 以前は常に on-chain 表記だった off-chain relay が、正しく off-chain を表示する
     expect(privacyDisclosure()).toHaveTextContent(PRIVACY_DISCLOSURE_OFFCHAIN);
+    expect(screen.queryByTestId('mint-gas-note')).not.toBeInTheDocument();
   });
 
   it('privacy 開示の中に /privacy への "Read the Privacy Policy" リンクを含む (#156)', () => {
@@ -317,19 +338,22 @@ describe('RelayMintDialogContent a11y (Issue #214)', () => {
       </Provider>,
     );
     const link = screen.getByRole('link', { name: 'Read the Privacy Policy' });
-    expect(link).toHaveAttribute('href', '/privacy');
+    expect(link).toHaveAttribute('href', '/en/privacy');
     expect(privacyDisclosure()).toContainElement(link);
   });
 
-  it('privacy リンクのクリックで onClose が呼ばれる（モーダルが /privacy を覆わない）', () => {
+  it('privacy リンクは新しいタブで開き、ダイアログと下書きを残す（onClose を呼ばない）', () => {
     const onClose = jest.fn();
     render(
       <Provider store={readyStore()}>
         <RelayMintDialogContent {...baseProps} onClose={onClose} />
       </Provider>,
     );
-    fireEvent.click(screen.getByRole('link', { name: 'Read the Privacy Policy' }));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    const link = screen.getByRole('link', { name: 'Read the Privacy Policy' });
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).not.toHaveAttribute('aria-disabled');
+    expect(fireEvent.click(link)).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('送信中は privacy リンクの遷移をブロックし onClose も呼ばない', () => {
@@ -343,22 +367,6 @@ describe('RelayMintDialogContent a11y (Issue #214)', () => {
     expect(link).toHaveAttribute('aria-disabled', 'true');
     const notPrevented = fireEvent.click(link);
     expect(notPrevented).toBe(false);
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it('modifier クリック（新規タブ）ではダイアログと下書きを保持する（onClose を呼ばない）', () => {
-    const onClose = jest.fn();
-    render(
-      <Provider store={readyStore()}>
-        <RelayMintDialogContent {...baseProps} onClose={onClose} />
-      </Provider>,
-    );
-    const link = screen.getByRole('link', { name: 'Read the Privacy Policy' });
-    expect(link).not.toHaveAttribute('aria-disabled');
-    fireEvent.click(link, { metaKey: true });
-    fireEvent.click(link, { ctrlKey: true });
-    fireEvent.click(link, { shiftKey: true });
-    fireEvent.click(link, { button: 1 });
     expect(onClose).not.toHaveBeenCalled();
   });
 });

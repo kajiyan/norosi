@@ -1,5 +1,6 @@
 import {
   emitWarmKeyMismatch403,
+  emitLookupUnavailable503,
   emitSignerVerifyOk,
   emitSignatureReject,
   type SignatureRejectReason,
@@ -42,6 +43,7 @@ describe('signatureMetrics', () => {
   // ---- single-dimension [['Stage']] metrics --------------------------------
   describe.each([
     ['WarmKeyMismatch403', emitWarmKeyMismatch403, 'error'],
+    ['LookupUnavailable503', emitLookupUnavailable503, 'warn'],
     ['SignerVerifyOk', emitSignerVerifyOk, 'info'],
   ] as const)('%s', (metricName, emit, level) => {
     it('emits one EMF line in NOROSI/Signature with Dimensions [["Stage"]]', () => {

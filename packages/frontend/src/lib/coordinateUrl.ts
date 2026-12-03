@@ -7,18 +7,43 @@ export interface URLCoordinates {
 }
 
 /**
+ * Query parameter naming the selected NFT (`?select=<tokenId>`): the map selects that
+ * token — never a neighbour — once it is loaded (useMapTokenSelection), and keeps the
+ * parameter as the selection state, rewriting it as the selection changes
+ * (useMapNavigation): `/?select=` while an NFT is selected, the position `/@…` otherwise.
+ * The item / collection pages link to `/@lat,lng,zoomz?select=<tokenId>` (useLinkedToken).
+ */
+export const SELECT_TOKEN_PARAM = 'select';
+
+/**
+ * The route of a pathname without the map's trailing `/@lat,lng,zoomz` position
+ * (`/@…` → `/`, `/en/@…` → `/en`, `/ar/@…` → `/ar`). The map rewrites that segment on
+ * every pan (useMapNavigation), so anything reacting to the route compares this instead.
+ */
+export function withoutMapPosition(pathname: string): string {
+  return pathname.replace(/\/(?:@|%40)[^/]*$/, '') || '/';
+}
+
+/**
  * Build a coordinate URL for map navigation
- * @example buildCoordinateUrl(35.6789, 139.7654, 16) => "/@35.6789,139.7654,16z"
+ * @example buildCoordinateUrl(35.6789, 139.7654, 16) => "/@35.678900,139.765400,16z"
+ * @example buildCoordinateUrl(35.6789, 139.7654, 16, { selectTokenId: '35678900139765400' }) => "/@35.678900,139.765400,16z?select=35678900139765400"
  */
 export function buildCoordinateUrl(
   latitude: number,
   longitude: number,
   zoom: number = MAP_CONFIG.STYLES.DEFAULT_ZOOM,
+  { selectTokenId }: { selectTokenId?: string } = {},
 ): string {
-  // 4 decimal places = ~11m precision at equator
-  const lat = latitude.toFixed(4);
-  const lng = longitude.toFixed(4);
-  return `/@${lat},${lng},${zoom}z`;
+  // 6 decimal places = ~0.1m: the contract's own precision (millionths of a degree),
+  // and a few pixels at the deepest zoom (22) the map writes into the URL
+  const lat = latitude.toFixed(6);
+  const lng = longitude.toFixed(6);
+  // 2 decimal places keeps a pinch-zoomed level; Number() drops trailing zeros (16 → "16z")
+  const path = `/@${lat},${lng},${Number(zoom.toFixed(2))}z`;
+  return selectTokenId
+    ? `${path}?${SELECT_TOKEN_PARAM}=${encodeURIComponent(selectTokenId)}`
+    : path;
 }
 
 /**

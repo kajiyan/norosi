@@ -21,14 +21,3 @@ export function buildOpenSeaUrl(chain: string, address: string, tokenId: string)
   const openSeaChain = CHAIN_MAP[chain.toLowerCase()] || 'matic-amoy';
   return `https://opensea.io/assets/${openSeaChain}/${address}/${tokenId}`;
 }
-
-/**
- * Build OpenSea collection URL for a contract
- * @param chain - Chain name
- * @param address - Contract address
- * @returns OpenSea collection URL
- */
-export function buildOpenSeaCollectionUrl(chain: string, address: string): string {
-  const openSeaChain = CHAIN_MAP[chain.toLowerCase()] || 'matic-amoy';
-  return `https://opensea.io/collection/${openSeaChain}/${address}`;
-}

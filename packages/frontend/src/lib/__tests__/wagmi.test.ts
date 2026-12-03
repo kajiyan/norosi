@@ -1,5 +1,7 @@
+import { baseAccount, metaMaskWallet } from '@rainbow-me/rainbowkit/wallets';
 import { config } from '../wagmi';
 import { getChainId } from '@/lib/chain/chainUtils';
+import { openMetaMaskDeeplink } from '@/lib/wallet/metaMaskHandoff';
 
 // Mock wagmi
 jest.mock('wagmi', () => ({
@@ -8,22 +10,8 @@ jest.mock('wagmi', () => ({
   createStorage: jest.fn((config) => config),
 }));
 
-// Mock wagmi/chains — both are referenced by wagmi.ts (transports + the
-// mainnet/non-mainnet branch), even though each stage ships only one chain.
-// rpcUrls mirror the viem defaults so the #328 add-network RPC override can be
-// asserted (Amoy override replaces the flaky public RPC; Polygon is untouched).
-jest.mock('wagmi/chains', () => ({
-  polygon: {
-    id: 137,
-    name: 'Polygon',
-    rpcUrls: { default: { http: ['https://polygon-rpc.com'] } },
-  },
-  polygonAmoy: {
-    id: 80002,
-    name: 'Polygon Amoy',
-    rpcUrls: { default: { http: ['https://rpc-amoy.polygon.technology'] } },
-  },
-}));
+// The chain objects are the real ones from chainUtils (viem/chains + PUBLIC_RPC_URLS),
+// so the add-network RPC (#328 / #438) is asserted against what a wallet would receive.
 
 // Mock @rainbow-me/rainbowkit
 jest.mock('@rainbow-me/rainbowkit', () => ({
@@ -69,8 +57,8 @@ describe('Wagmi設定', () => {
 
   // Invariant the mint/relay switch action relies on: the single configured chain
   // IS the app's target chain, so switchChain({ chainId: getChainId() }) targets
-  // exactly config.chains[0]. Guards the getChainId()/wagmi-config drift (e.g. a
-  // stray Sepolia NEXT_PUBLIC_CHAIN_ID would break this).
+  // exactly config.chains[0]. Guards the getChainId()/wagmi-config drift (e.g.
+  // getChainId() accepting a chain id that wagmi.ts does not configure).
   it('不変条件: config.chains[0].id === getChainId()（非 mainnet / 80002）', () => {
     expect(config.chains).toHaveLength(1);
     expect(config.chains[0].id).toBe(getChainId());
@@ -106,8 +94,10 @@ describe('Wagmi設定', () => {
 
 // Issue #328 root fix: the CONFIGURED Amoy chain object must carry a reliable
 // `rpcUrls.default.http[0]` (Alchemy) so the MetaMask connector's
-// wallet_addEthereumChain uses it — viem's default public Amoy RPC fails
-// MetaMask's validation on mobile (4902). These directly exercise the override
+// wallet_addEthereumChain uses it — the public Amoy RPC that was viem's default
+// then failed MetaMask's validation on mobile (4902), and Alchemy is the URL
+// confirmed on-device. Without a key both chains fall back to the keyless public
+// RPC of chainUtils (#438). These directly exercise the override
 // branch so deleting/breaking it fails a test (the module-level `config` above
 // runs with NO key, so it never covers this branch on its own).
 describe('#328 add-network RPC 上書き', () => {
@@ -157,7 +147,7 @@ describe('#328 add-network RPC 上書き', () => {
     withEnv({ NEXT_PUBLIC_ALCHEMY_API_KEY: undefined, NEXT_PUBLIC_CHAIN_ID: undefined }, () => {
       const cfg = reimportConfig();
       expect(cfg.chains[0].id).toBe(80002);
-      expect(rpc0(cfg)).toBe('https://rpc-amoy.polygon.technology');
+      expect(rpc0(cfg)).toBe('https://polygon-amoy-bor-rpc.publicnode.com');
     });
   });
 
@@ -165,7 +155,7 @@ describe('#328 add-network RPC 上書き', () => {
     withEnv({ NEXT_PUBLIC_ALCHEMY_API_KEY: 'fake-key-123', NEXT_PUBLIC_CHAIN_ID: '137' }, () => {
       const cfg = reimportConfig();
       expect(cfg.chains[0].id).toBe(137);
-      expect(rpc0(cfg)).toBe('https://polygon-rpc.com');
+      expect(rpc0(cfg)).toBe('https://polygon-bor-rpc.publicnode.com');
     });
   });
 });
@@ -188,9 +178,27 @@ describe('ウォレットピッカーから Rainbow を除外', () => {
     expect(ids).not.toContain('rainbow');
   });
 
-  it('現在 curated している safe / baseAccount / metaMask / walletConnect を順序維持で含む', () => {
+  it('walletConnectWallet は含まれない（Reown の AppKit が読込時に完全な URL を送るため）', () => {
     const wallets = (config as unknown as ConfigWithWallets).wallets;
     const ids = wallets![0].wallets.map((w) => w.id);
-    expect(ids).toEqual(['safe', 'baseAccount', 'metaMask', 'walletConnect']);
+    expect(ids).not.toContain('walletConnect');
+  });
+
+  it('現在 curated している safe / baseAccount / metaMask を順序維持で含む', () => {
+    const wallets = (config as unknown as ConfigWithWallets).wallets;
+    const ids = wallets![0].wallets.map((w) => w.id);
+    expect(ids).toEqual(['safe', 'baseAccount', 'metaMask']);
+  });
+});
+
+describe('ウォレット SDK のテレメトリ', () => {
+  it('Base Account SDK のテレメトリを止める（RainbowKit がコネクタの preference に渡す）', () => {
+    expect(baseAccount.preference).toEqual({ telemetry: false });
+  });
+});
+
+describe('モバイルのディープリンク受け渡し', () => {
+  it('metaMaskWallet.openDeeplink にアプリ側のランチャーを渡す（RainbowKit 2.2.10+ が SDK の preferredOpenLink へ展開）', () => {
+    expect(metaMaskWallet.openDeeplink).toBe(openMetaMaskDeeplink);
   });
 });

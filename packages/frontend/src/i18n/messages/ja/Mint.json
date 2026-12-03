@@ -1,0 +1,86 @@
+{
+  "dialog": {
+    "aria": {
+      "titleMint": "のろしをミントする",
+      "titleLight": "のろしを上げる"
+    },
+    "instructions": "現在地から、のろしを上げる。\nことばを綴ろう。",
+    "submit": {
+      "mint": "ミントする",
+      "light": "のろしを上げる"
+    }
+  },
+  "relay": {
+    "aria": {
+      "title": "のろしをリレーする"
+    },
+    "from": "{isSignal, select, yes {消えるのろしからリレー} other {#<mono>{id}</mono>からリレー}}",
+    "instructions": "現在地から、のろしをリレーする。\nことばを綴って、つなげよう。",
+    "submit": {
+      "mint": "ミントでリレー",
+      "light": "のろしをリレー"
+    }
+  },
+  "form": {
+    "aria": {
+      "message": "ことば",
+      "submitting": "処理中です。ことばは一時的に編集できません。",
+      "switchNetwork": "ネットワークを切り替える"
+    },
+    "cancel": "やめる",
+    "switchNetwork": "切り替える",
+    "wrongNetwork": "ウォレットを{chain}に切り替えてください。",
+    "gasNote": "ガス代として少額のPOLがかかります。",
+    "checkTransaction": "トランザクションの状況を確認"
+  },
+  "privacy": {
+    "onchain": "ミントすると、現在地・ことば・ウォレットアドレスがブロックチェーン（Polygon）に公開され、あとから消せません。くわしくは<link>プライバシーポリシー</link>へ。",
+    "offchain": "この「のろし」は地図上で誰でも見つけられ、24時間以内に自動で表示されなくなります。くわしくは<link>プライバシーポリシー</link>へ。"
+  },
+  "error": {
+    "title": {
+      "failed": "問題が起きました",
+      "auth": "認証が必要です",
+      "authUnavailable": "認証を一時的に利用できません",
+      "mintUnavailable": "ミントを一時的に利用できません"
+    },
+    "action": {
+      "reconnect": "もう一度認証する",
+      "reconnecting": "認証中……",
+      "retryPost": "もう一度試す",
+      "retrying": "送信中……",
+      "retryAuth": "もう一度認証する",
+      "backToMint": "ミントに戻る"
+    },
+    "retry": {
+      "waiting": "あと{seconds}秒で、もう一度試せます。",
+      "ready": "もう一度試せます。",
+      "waitingAt": "あと{seconds}秒（<time>{label}</time>）で、もう一度試せます。",
+      "readyAt": "もう一度試せます（<time>{label}</time>から）。"
+    },
+    "incident": {
+      "retryGate": "一時的な制限",
+      "currentRequest": "今回の操作"
+    },
+    "body": {
+      "signalRateLimited": "のろしを上げる操作を、一時的に受け付けていません。待ち時間が過ぎてから、もう一度お試しください。",
+      "signalConnectionLost": "通信が途切れました。のろしが上がったかを確かめるため、もう一度お試しください。",
+      "signalFailed": "のろしを上げられませんでした。",
+      "signalUnconfirmed": "送信の結果を確認できませんでした。もう一度試すと、先ほどの「のろし」が上がったかを確かめます。",
+      "authFailed": "認証できませんでした。ミントは実行されていません。もう一度お試しください。",
+      "unknown": "不明なエラーが起きました。",
+      "mintFailed": "ミントできませんでした。",
+      "relayFailed": "リレーできませんでした。"
+    }
+  },
+  "success": {
+    "aria": {
+      "title": "のろしが上がった！",
+      "titleMinted": "のろしをミントしました"
+    },
+    "loadingMap": "地図を読み込み中……",
+    "mapError": "のろしは上がりました。地図だけ読み込めませんでした。",
+    "title": "のろしが上がった！",
+    "viewNft": "NFTを見る"
+  }
+}

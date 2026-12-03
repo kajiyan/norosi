@@ -21,7 +21,6 @@ dataSources:
         - H3Cell
         - TokenReference
         - Tree
-        - DistanceRecord
         - MintEvent
         - Transfer
         - RefCountUpdate

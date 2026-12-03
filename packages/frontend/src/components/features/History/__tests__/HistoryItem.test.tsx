@@ -20,13 +20,13 @@ describe('HistoryItem navigation URL', () => {
     restore = mockEnv({ NEXT_PUBLIC_CHAIN_ID: '137', NEXT_PUBLIC_CONTRACT_ADDRESS: REAL });
     const { container } = render(<HistoryItem tokenId={1} blockchainTokenId="123" msg="hi" />);
     const href = hrefOf(container);
-    expect(href).toBe(`/item/polygon/${REAL}/123`);
+    expect(href).toBe(`/en/item/polygon/${REAL}/123`);
     expect(href).not.toContain(ZERO);
   });
 
   it('uses amoy on the Amoy deployment', () => {
     restore = mockEnv({ NEXT_PUBLIC_CHAIN_ID: '80002', NEXT_PUBLIC_CONTRACT_ADDRESS: REAL });
     const { container } = render(<HistoryItem tokenId={2} blockchainTokenId="456" msg="hi" />);
-    expect(hrefOf(container)).toBe(`/item/amoy/${REAL}/456`);
+    expect(hrefOf(container)).toBe(`/en/item/amoy/${REAL}/456`);
   });
 });

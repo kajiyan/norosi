@@ -88,5 +88,3 @@ export const getGenkouyoushiVars = (size: GenkouyoushiSize): GenkouyoushiCSSVari
     ),
   };
 };
-
-export const GENKOUYOUSHI_SIZES: GenkouyoushiSize[] = ['large', 'medium', 'small'];

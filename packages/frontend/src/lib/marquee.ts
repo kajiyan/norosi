@@ -1,7 +1,17 @@
 /**
  * Marquee utilities
- * Shared between CollectionItem and HistoryItem
+ * Shared between CollectionItem, HistoryItem and the map's MapMarquee
  */
+
+/**
+ * How many copies of the text a marquee track needs. The track scrolls by one period, so it
+ * must cover viewport + period at every moment. Each copy's real width is within 1px of the
+ * integer period (measured with scrollWidth, then ceil), so assume the worst, period − 1.
+ * No more than that: every extra copy makes the animated layer's bitmap longer.
+ */
+export function marqueeRepeatCount(viewportLength: number, period: number): number {
+  return Math.ceil((viewportLength + period) / Math.max(1, period - 1));
+}
 
 /** Full-width space for seamless marquee loop */
 export const FULL_WIDTH_SPACE = '\u3000';

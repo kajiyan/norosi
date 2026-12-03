@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useEffect, useState, useCallback, useMemo } from 'react';
+import { useTranslations } from 'next-intl';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -20,6 +21,9 @@ import { CAMERA_CONFIG, MAP_PLANE_CONFIG, NOROSI_CONFIG } from './types';
 // ============================================
 let globalInstanceCounter = 0;
 const DEBUG_LIFECYCLE = process.env.NODE_ENV === 'development';
+// A map failure has no animation to end; keep its message readable (≈4s with the
+// dialog's own 1.5s hold) before the dialog moves on, rather than its 15s safety timer.
+const MAP_ERROR_HOLD_MS = 2_500;
 
 function debugLog(instanceId: number, component: string, message: string, data?: unknown) {
   if (!DEBUG_LIFECYCLE) return;
@@ -41,12 +45,15 @@ function NorosiSmoke({
   message,
   positionY = 0,
   animationStateRef,
+  tokenId,
 }: {
   topColor: string;
   bottomColor: string;
   message?: string;
   positionY?: number;
   animationStateRef: React.RefObject<AnimationState | null>;
+  /** Seeds the ribbon shapes; the on-chain mint passes the minted token id. */
+  tokenId?: string;
 }) {
   const groupRef = useRef<THREE.Group>(null);
   // Cache ShaderMaterial refs to avoid traverse() every frame
@@ -88,24 +95,15 @@ function NorosiSmoke({
   // Fixed props - geometry is created once, never changes
   const norosiProps: NorosiProps = {
     position: [0, 0, 0.1], // Offset handled by parent group
-    enableFrustumCulling: false,
-    disableBillboard: true,
     forceLod: 'high',
+    tokenId,
     smokeProps: {
       width: NOROSI_CONFIG.WIDTH,
       height: NOROSI_CONFIG.FINAL_HEIGHT,
       topColor,
       bottomColor,
       opacity: 1, // Animated via uniform
-      flowSpeed: 0.8,
-      swayAmplitude: 0.18,
-      edgeSoftness: 0.35,
-      // Density overrides for tall narrow geometry (width=2, height=16, aspectScale=1.6).
-      // Lower boost + steeper curve = airier smoke at close camera distance.
-      densityBoost: 2.0,
-      alphaCurve: 0.55,
-      noiseLow: 0.15,
-      noiseHigh: 0.85,
+      // The look itself is the shared default (RIBBON_TUNABLES), tuned on /dev/norosi-3d
     },
     textMarqueeProps: {
       text: message ?? 'NOROSI',
@@ -280,6 +278,7 @@ function SceneContent({ mintData, texture, onComplete, autoPlay = true }: Animat
         message={mintData.message}
         positionY={MAP_PLANE_CONFIG.Y}
         animationStateRef={animationStateRef}
+        tokenId={mintData.tokenId}
       />
 
       {/* Rain/snow particles (GPU-animated, +1 draw call) */}
@@ -412,6 +411,8 @@ export function MintAnimationScene({
   onComplete,
   autoPlay = true,
 }: MintAnimationSceneProps) {
+  const t = useTranslations('Mint.success');
+
   // DEBUG: Track instance lifecycle
   const instanceIdRef = useRef<number>(-1);
   if (instanceIdRef.current === -1) {
@@ -421,6 +422,11 @@ export function MintAnimationScene({
   const instanceId = instanceIdRef.current;
 
   const hasPreCapturedMap = !!mintData.mapDataUrl;
+
+  const onCompleteRef = useRef(onComplete);
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
 
   const [error, setError] = useState<string>('');
   const [isCapturing, setIsCapturing] = useState(!hasPreCapturedMap);
@@ -518,10 +524,19 @@ export function MintAnimationScene({
     setIsCapturing(false);
   }, []);
 
+  // Both map-failure paths (capture error, undecodable pre-captured image) land here.
+  useEffect(() => {
+    if (!error) return;
+    const id = setTimeout(() => onCompleteRef.current?.(), MAP_ERROR_HOLD_MS);
+    return () => clearTimeout(id);
+  }, [error]);
+
   if (error) {
     return (
       <div className="w-full h-full flex items-center justify-center bg-red-50">
-        <div className="text-red-500 text-sm">{error}</div>
+        {/* en shows the raw capture/load message as before; other locales show a
+            translated fallback (the raw text is developer English). */}
+        <div className="text-red-500 text-sm">{t('mapError', { detail: error })}</div>
       </div>
     );
   }
@@ -531,7 +546,7 @@ export function MintAnimationScene({
     return (
       <>
         <div className="w-full h-full flex items-center justify-center bg-white">
-          <div className="text-gray-500 text-sm">Loading map...</div>
+          <div className="text-gray-500 text-sm">{t('loadingMap')}</div>
         </div>
         {/* Raster tile map capture (fallback when no pre-captured map) */}
         <RasterMapCapture

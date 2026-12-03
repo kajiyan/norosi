@@ -3,18 +3,16 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   DEPLOY_GAS_TOTAL,
+  KEYLESS_RPC_WARNING,
   RECOMMENDED_MAINNET_BALANCE_WEI,
-  classifyMainnetBalance,
+  classifyDeployBalance,
+  isKeylessRpcUrl,
 } from './deploy-gas';
 
-// Chain name mapping for external URL in tokenURI metadata
-const CHAIN_NAMES: Record<string, string> = {
-  amoy: 'amoy',
-  polygon: 'polygon',
-  sepolia: 'sepolia',
-  hardhat: 'amoy',
-  localhost: 'amoy',
-};
+/** Blocks on top of the last dependency before GeoRelationalNFT is deployed (~10 s on Polygon). */
+const NFT_DEPLOY_CONFIRMATIONS = 5;
+/** Give up waiting for them after this long, instead of waiting forever. */
+const NFT_DEPLOY_CONFIRMATIONS_TIMEOUT_MS = 5 * 60_000;
 
 async function main() {
   console.log('\n' + '='.repeat(70));
@@ -24,7 +22,7 @@ async function main() {
   const networkName = hre.network.name;
 
   // hardhat.config.ts maps PRIVATE_KEY into `accounts` ONLY for
-  // sepolia / polygon / amoy. The `hardhat` (in-process) and `localhost`
+  // polygon / amoy. The `hardhat` (in-process) and `localhost`
   // networks omit `accounts` and therefore use hardhat's default test
   // mnemonic regardless of PRIVATE_KEY. Treat those two as "local dev"
   // and skip the PRIVATE_KEY-derived deployer flow entirely.
@@ -206,6 +204,13 @@ async function main() {
     );
   }
 
+  // Issue #438: an unset POLYGON_RPC_URL never gets here (hardhat.config.ts stops it).
+  // A keyless public RPC set on purpose is allowed but said out loud, for a direct
+  // `deploy:polygon` that skipped check:polygon (which prints the same warning).
+  if (isMainnet && isKeylessRpcUrl(process.env.POLYGON_RPC_URL || '')) {
+    console.warn(`\n⚠️  ${KEYLESS_RPC_WARNING}\n`);
+  }
+
   // === RPC-bound configuration starts here. ===
   const [deployer] = await ethers.getSigners();
   const network = await ethers.provider.getNetwork();
@@ -270,8 +275,9 @@ async function main() {
   // helper so a mainnet deploy can't start under-funded and orphan the first
   // contracts mid-sequence. Resolve the conservative FEE-CAP basis (EIP-1559
   // maxFeePerGas first); leave null if getFeeData() throws so the verdict still
-  // runs through the cannot-project hard floor.
-  if (isMainnet) {
+  // runs through the cannot-project hard floor. Which verdict applies on which
+  // network is decided inside classifyDeployBalance, not here.
+  {
     let feePerGas: bigint | null = null;
     try {
       const feeData = await ethers.provider.getFeeData();
@@ -279,13 +285,20 @@ async function main() {
     } catch {
       feePerGas = null;
     }
-    const verdict = classifyMainnetBalance(balance, feePerGas);
+    const verdict = classifyDeployBalance(balance, feePerGas, isMainnet);
     const balPol = ethers.formatEther(balance);
     const projPol = verdict.projectedWei !== null ? ethers.formatEther(verdict.projectedWei) : null;
     const feeGwei = feePerGas !== null ? (Number(feePerGas) / 1e9).toFixed(2) : null;
     const guidePol = ethers.formatEther(RECOMMENDED_MAINNET_BALANCE_WEI);
 
     if (verdict.level === 'error') {
+      if (verdict.reasons.includes('unverified')) {
+        throw new Error(
+          `[NOROSI] Cannot project the cost of the 6-contract deploy (fee/gas price unavailable), ` +
+            `so the balance ${balPol} POL could not be checked. Re-run with a working RPC. ` +
+            `See packages/contracts/DEPLOYMENT.md §1.1.`,
+        );
+      }
       const detail = verdict.reasons.includes('below-projected')
         ? `~${DEPLOY_GAS_TOTAL.toString()} gas × ${feeGwei} gwei fee cap ≈ ${projPol} POL (upper-bound projection)`
         : `the fee/gas price is unavailable and the balance is below the ${guidePol} POL guideline`;
@@ -321,42 +334,66 @@ async function main() {
   const geoMathAddress = await geoMath.getAddress();
   console.log('   ✅ GeoMath:', geoMathAddress);
 
-  // Deploy GeoMetadata
-  console.log('\n📊 Deploying GeoMetadata Contract...');
-  const GeoMetadataFactory = await ethers.getContractFactory('GeoMetadata');
-  const geoMetadata = await GeoMetadataFactory.deploy();
-  await geoMetadata.waitForDeployment();
-  const geoMetadataAddress = await geoMetadata.getAddress();
-  console.log('   ✅ GeoMetadata:', geoMetadataAddress);
-
-  // Deploy NOROSIFont
-  console.log('\n🔤 Deploying NOROSIFont Contract...');
-  const NOROSIFontFactory = await ethers.getContractFactory('NOROSIFont');
-  const norosiFont = await NOROSIFontFactory.deploy();
-  await norosiFont.waitForDeployment();
-  const norosiFontAddress = await norosiFont.getAddress();
-  console.log('   ✅ NOROSIFont:', norosiFontAddress);
+  // Deploy NOROSIIcons (weather-icon outlines; replaces the V1 NOROSIFont — Issue #426)
+  console.log('\n🔤 Deploying NOROSIIcons Contract...');
+  const NOROSIIconsFactory = await ethers.getContractFactory('NOROSIIcons');
+  const norosiIcons = await NOROSIIconsFactory.deploy();
+  await norosiIcons.waitForDeployment();
+  const norosiIconsAddress = await norosiIcons.getAddress();
+  console.log('   ✅ NOROSIIcons:', norosiIconsAddress);
 
   // Deploy Fumi
   console.log('\n🌊 Deploying Fumi Contract...');
   const FumiFactory = await ethers.getContractFactory('Fumi');
-  const fumi = await FumiFactory.deploy(dateTimeAddress, norosiFontAddress);
+  const fumi = await FumiFactory.deploy(dateTimeAddress, norosiIconsAddress);
   await fumi.waitForDeployment();
   const fumiAddress = await fumi.getAddress();
   console.log('   ✅ Fumi:', fumiAddress);
 
+  // Deploy GeoMetadata — the renderer (builds tokenURI / contractURI from Fumi's SVG).
+  // The external_url chain slug is derived on-chain from block.chainid.
+  console.log('\n📊 Deploying GeoMetadata Contract (renderer)...');
+  const GeoMetadataFactory = await ethers.getContractFactory('GeoMetadata');
+  const geoMetadata = await GeoMetadataFactory.deploy(fumiAddress);
+  await geoMetadata.waitForDeployment();
+  const geoMetadataAddress = await geoMetadata.getAddress();
+  console.log('   ✅ GeoMetadata:', geoMetadataAddress);
+
+  // GeoRelationalNFT's constructor RUNS the contracts deployed above (the GeoMath probe and
+  // the renderer dry run: GeoMetadata → Fumi → NOROSIIcons / DateTime); V1's only stored
+  // their addresses. One confirmation is not enough for that: the gas estimate can be
+  // answered by an RPC node one block behind, or a one-block reorg can drop GeoMetadata, and
+  // either aborts here (NotAContract / InvalidRenderer) with five contracts already paid
+  // for. So wait until the last of them is a few blocks deep — the earlier ones are deeper
+  // still. Local networks mine only on demand: nothing to wait for there.
+  if (!isLocalDevNetwork) {
+    console.log(`\n⏳ Waiting for ${NFT_DEPLOY_CONFIRMATIONS} confirmations of GeoMetadata...`);
+    const geoMetadataTx = geoMetadata.deploymentTransaction();
+    try {
+      // With a time limit: if the reorg this wait is for drops the transaction and it is
+      // never mined again, wait() without one would never return.
+      await geoMetadataTx?.wait(NFT_DEPLOY_CONFIRMATIONS, NFT_DEPLOY_CONFIRMATIONS_TIMEOUT_MS);
+    } catch (error) {
+      throw new Error(
+        `[NOROSI] GeoMetadata (${geoMetadataAddress}, tx ${geoMetadataTx?.hash}) did not reach ` +
+          `${NFT_DEPLOY_CONFIRMATIONS} confirmations within ` +
+          `${NFT_DEPLOY_CONFIRMATIONS_TIMEOUT_MS / 60_000} minutes — it may have been dropped by a ` +
+          `reorg. GeoRelationalNFT was NOT deployed. Look the transaction up on the explorer, then ` +
+          `re-run the deploy for a fresh full set (the contracts deployed so far are orphaned). ` +
+          `Cause: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   // Deploy GeoRelationalNFT
-  const chainName = CHAIN_NAMES[networkName] || 'amoy';
   console.log('\n🌍 Deploying GeoRelationalNFT...');
-  console.log('   Chain Name:', chainName);
+  console.log('   Renderer:', geoMetadataAddress);
   console.log('   Authorized Signer:', initialAuthorizedSigner);
   console.log('   Royalty:', royaltyReceiver, `(${royaltyBps} bps)`);
   const GeoRelationalNFTFactory = await ethers.getContractFactory('GeoRelationalNFT');
   const geoNFT = await GeoRelationalNFTFactory.deploy(
-    fumiAddress,
     geoMathAddress,
     geoMetadataAddress,
-    chainName,
     initialAuthorizedSigner,
     royaltyReceiver,
     royaltyBps,
@@ -401,11 +438,23 @@ async function main() {
       DateTime: dateTimeAddress,
       GeoMath: geoMathAddress,
       GeoMetadata: geoMetadataAddress,
-      NOROSIFont: norosiFontAddress,
+      NOROSIIcons: norosiIconsAddress,
       Fumi: fumiAddress,
       GeoRelationalNFT: geoNFTAddress,
     },
+    // `initialAuthorizedSigner` is the constructor argument and never changes (verify-contracts.ts
+    // needs it). `authorizedSigner` is the CURRENT on-chain signer: edit it by hand after a
+    // setAuthorizedSigner rotation (e.g. temp seeding key → warm key), or check:amoy-signer and
+    // the admin runbooks will compare against a stale value.
+    initialAuthorizedSigner,
     authorizedSigner: initialAuthorizedSigner,
+    // Same idea for the renderer: `initialRenderer` is the constructor argument (kept for
+    // verify-contracts.ts). After a setRenderer swap, edit `contracts.GeoMetadata` to the live
+    // renderer TOGETHER WITH what it was deployed against (`contracts.Fumi`, and
+    // `contracts.NOROSIIcons` if that changed too) — verify-contracts.ts verifies GeoMetadata
+    // with `contracts.Fumi` as its constructor argument. The first renderer stays verified from
+    // the original deploy.
+    initialRenderer: geoMetadataAddress,
     royaltyReceiver,
     royaltyBps,
     creatorFeeEnforcementDecision: enforcementDecision || null, // Issue #188
@@ -419,7 +468,7 @@ async function main() {
   console.log('   DateTime:          ', dateTimeAddress);
   console.log('   GeoMath:           ', geoMathAddress);
   console.log('   GeoMetadata:       ', geoMetadataAddress);
-  console.log('   NOROSIFont:        ', norosiFontAddress);
+  console.log('   NOROSIIcons:       ', norosiIconsAddress);
   console.log('   Fumi:              ', fumiAddress);
   console.log('   GeoRelationalNFT:  ', geoNFTAddress);
 
@@ -437,13 +486,15 @@ async function main() {
   console.log('   Or manually:');
   console.log(`   npx hardhat verify --network ${networkName} ${dateTimeAddress}`);
   console.log(`   npx hardhat verify --network ${networkName} ${geoMathAddress}`);
-  console.log(`   npx hardhat verify --network ${networkName} ${geoMetadataAddress}`);
-  console.log(`   npx hardhat verify --network ${networkName} ${norosiFontAddress}`);
+  console.log(`   npx hardhat verify --network ${networkName} ${norosiIconsAddress}`);
   console.log(
-    `   npx hardhat verify --network ${networkName} ${fumiAddress} ${dateTimeAddress} ${norosiFontAddress}`,
+    `   npx hardhat verify --network ${networkName} ${fumiAddress} ${dateTimeAddress} ${norosiIconsAddress}`,
   );
   console.log(
-    `   npx hardhat verify --network ${networkName} ${geoNFTAddress} ${fumiAddress} ${geoMathAddress} ${geoMetadataAddress} "${chainName}" ${initialAuthorizedSigner} ${royaltyReceiver} ${royaltyBps}`,
+    `   npx hardhat verify --network ${networkName} ${geoMetadataAddress} ${fumiAddress}`,
+  );
+  console.log(
+    `   npx hardhat verify --network ${networkName} ${geoNFTAddress} ${geoMathAddress} ${geoMetadataAddress} ${initialAuthorizedSigner} ${royaltyReceiver} ${royaltyBps}`,
   );
   console.log('');
 }

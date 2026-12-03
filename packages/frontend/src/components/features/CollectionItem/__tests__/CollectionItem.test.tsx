@@ -50,7 +50,24 @@ describe('CollectionItem navigation URL', () => {
     restore = mockEnv({ NEXT_PUBLIC_CHAIN_ID: '137', NEXT_PUBLIC_CONTRACT_ADDRESS: REAL });
     const { container } = render(<CollectionItem token={makeToken()} />);
     const href = container.querySelector('a.collection-item__fusen-link')?.getAttribute('href');
-    expect(href).toBe(`/item/polygon/${REAL}/123`);
+    expect(href).toBe(`/en/item/polygon/${REAL}/123`);
     expect(href).not.toContain(ZERO);
+  });
+});
+
+describe('CollectionItem note', () => {
+  let restore: () => void;
+  afterEach(() => restore?.());
+
+  it("reads like the map's note: the link names the message and tree position, the note shows it", () => {
+    restore = mockEnv({ NEXT_PUBLIC_CHAIN_ID: '137', NEXT_PUBLIC_CONTRACT_ADDRESS: REAL });
+    const token = { ...makeToken(), treeId: '12', treeIndex: '3' } as Token;
+    const { container } = render(<CollectionItem token={token} />);
+    const link = container.querySelector('a.collection-item__fusen-link')!;
+    expect(link.getAttribute('aria-label')).toBe('View details: hello (Tree #12 - #3 / 999)');
+    // The index is zero-padded like the card's own '#003'; the spoken name keeps the number
+    expect(link.textContent).toContain('#12 - #003 / 999');
+    // The note inside is decorative: no live region inside the link
+    expect(link.querySelector('[aria-live]')).toBeNull();
   });
 });

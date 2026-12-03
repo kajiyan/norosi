@@ -9,6 +9,7 @@ import {
   expectRateLimitHeaders,
   applyDeterministicClientIdGuards,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 // --- Mocks (hoisted) -------------------------------------------------------
 
@@ -222,8 +223,16 @@ describe('GET /api/og/[tokenId]', () => {
     expect(mockGenerateOgImage).toHaveBeenCalledTimes(1);
     expect(mockPutCachedImage).toHaveBeenCalledTimes(1);
     // Two-tier contract: og:ip first (overall), then og:gen:ip (generation).
-    expect(mockStoreCheck.mock.calls[0]).toEqual(['og:ip:127.0.0.1', 60, 60000]);
-    expect(mockStoreCheck.mock.calls[1]).toEqual(['og:gen:ip:127.0.0.1', 20, 60000]);
+    expect(mockStoreCheck.mock.calls[0]).toEqual([
+      rateLimitStoreKey('OG_OVERALL_IP', '127.0.0.1'),
+      60,
+      60000,
+    ]);
+    expect(mockStoreCheck.mock.calls[1]).toEqual([
+      rateLimitStoreKey('OG_GENERATION_IP', '127.0.0.1'),
+      20,
+      60000,
+    ]);
   });
 
   it('uses a short max-age (no S3) when S3 is disabled', async () => {

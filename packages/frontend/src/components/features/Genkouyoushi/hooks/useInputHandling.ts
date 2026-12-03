@@ -1,15 +1,13 @@
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
+import { wrapAndMap, stripAutoBreaksFromRendered, countNewlines } from '@/lib/genkouyoushiText';
 import {
-  wrapAndMap,
-  stripAutoBreaksFromRendered,
-  segmentGraphemesForGrid,
-  deleteCellBeforeUtf16,
-  deleteCellAtUtf16,
-} from '@/lib/genkouyoushiText';
-import { buildIosWrapMapsUtf16 } from '@/lib/genkouyoushiIosText';
-import { GENKOUYOUSHI_GRID, GENKOUYOUSHI_ANDROID } from '../constants';
-import { debugLog, debugLogGroup, debugLogState, traceInputEvent } from '../debugUtils';
-import { getPlatformInfo, isAndroidChrome } from '../utils/platformDetection';
+  applyDomEdit,
+  buildIosWrapMapsUtf16,
+  type SelectionRange,
+} from '@/lib/genkouyoushiIosText';
+import { GENKOUYOUSHI_GRID } from '../constants';
+import { debugLog, debugLogState, traceInputEvent } from '../debugUtils';
+import { getPlatformInfo } from '../utils/platformDetection';
 import type { GenkouyoushiInputRefs } from './useGenkouyoushiInputRefs';
 import type { IOSCompositionCoordinator } from './useIOSCompositionCoordinator';
 
@@ -24,38 +22,21 @@ interface UseInputHandlingProps {
   coordinator: IOSCompositionCoordinator;
   userOnBeforeInput?: React.FormEventHandler<HTMLTextAreaElement>;
   userOnInput?: React.FormEventHandler<HTMLTextAreaElement>;
+  userOnCopy?: React.ClipboardEventHandler<HTMLTextAreaElement>;
+  userOnCut?: React.ClipboardEventHandler<HTMLTextAreaElement>;
 }
 
 /**
- * Android で期待する状態を保持する型
+ * 編集イベントの 2 経路。
+ *
+ * - W5 `handleBeforeInput`: React の `onBeforeInput` は native `beforeinput` ではなく
+ *   `textInput`（Chrome/Safari）/ `keypress`(space) から合成される。inputType は常に
+ *   undefined、削除では発火せず、preventDefault() すると後続 `input` は来ない。
+ *   ここで扱うのは「文字挿入の先取り」（非 Android）と「行数上限の拒否」だけ。
+ * - W10 `handleInput`: 非 composition の native 編集（削除・カット・ペースト・space・
+ *   Android の全入力・undo …）を、変更前 manual を baseline にした DOM 差分で state へ
+ *   同期する唯一の経路（applyDomEdit）。IME 確定は compositionend（W4）が同じ関数で同期する。
  */
-interface ExpectedState {
-  manualText: string;
-  renderedText: string;
-  selectionStart: number;
-  selectionEnd: number;
-}
-
-/**
- * inputType が削除操作かどうかを判定
- * W3C Input Events Level 2 の全削除タイプをカバー
- */
-const isDeletionInputType = (inputType: string): boolean => {
-  return (
-    inputType === 'deleteContentBackward' ||
-    inputType === 'deleteContentForward' ||
-    inputType === 'deleteByCut' ||
-    inputType === 'deleteByDrag' ||
-    inputType === 'deleteSoftLineBackward' ||
-    inputType === 'deleteSoftLineForward' ||
-    inputType === 'deleteHardLineBackward' ||
-    inputType === 'deleteHardLineForward' ||
-    inputType === 'deleteWordBackward' ||
-    inputType === 'deleteWordForward' ||
-    inputType === 'deleteEntireSoftLine'
-  );
-};
-
 export const useInputHandling = ({
   manualText,
   setManualText,
@@ -67,21 +48,10 @@ export const useInputHandling = ({
   coordinator,
   userOnBeforeInput,
   userOnInput,
+  userOnCopy,
+  userOnCut,
 }: UseInputHandlingProps) => {
-  const {
-    isComposingRef,
-    handledByBeforeInputRef,
-    awaitingNativeInputRef,
-    skipNextSyncRef,
-    processedByKeydownRef,
-    lastDeleteKeyRef,
-    keydownSelStartRef,
-    keydownSelEndRef,
-  } = refs;
-
-  // Android 用の状態管理
-  const pendingAndroidValidationRef = useRef(false);
-  const expectedStateRef = useRef<ExpectedState | null>(null);
+  const { isComposingRef, preEditSelectionRef } = refs;
 
   const handleBeforeInput = useCallback(
     (event: React.SyntheticEvent<HTMLTextAreaElement, InputEvent>) => {
@@ -114,50 +84,43 @@ export const useInputHandling = ({
         return;
       }
 
-      if (processedByKeydownRef.current) {
-        processedByKeydownRef.current = false;
+      // TextEvent の無い環境（jsdom / Firefox）では React が compositionend から
+      // onBeforeInput を合成する（nativeEvent = CompositionEvent）。確定文字は W4 が
+      // 同期済みなので、ここで insertText として再適用しない
+      if ((nativeEvent as Event).type === 'compositionend') {
         userOnBeforeInput?.(event);
         return;
       }
 
-      // IME composition 中の処理
-      // 重要: Android Chrome では beforeInput の preventDefault() が効かないため、
-      // composition 中はブラウザに任せて、compositionEnd で状態を同期する
+      // IME composition 中はブラウザに任せ、compositionend（W4）で同期する
       // （Slate, ProseMirror, Lexical と同じアプローチ）
       if (isComposingRef.current) {
-        const platformInfo = getPlatformInfo();
-        const isAndroidPath = GENKOUYOUSHI_ANDROID.enabled && platformInfo.isAndroidChrome;
-
-        if (isAndroidPath) {
-          // Android composition 中は何もしない - ブラウザに任せる
-          // compositionEnd で状態を同期する
-          userOnBeforeInput?.(event);
-          return;
-        }
-
-        // Non-Android: 従来の処理を継続
         userOnBeforeInput?.(event);
         return;
       }
 
-      const maxNewlines = GENKOUYOUSHI_GRID.rows - 1;
-      const rawInputType = nativeEvent.inputType;
       const pasteData = nativeEvent.dataTransfer?.getData?.('text') ?? null;
-      const data = (nativeEvent.data ?? pasteData ?? '') as string;
-      const hasData = typeof data === 'string' && data.length > 0;
-      let inputType = rawInputType;
-
-      if (!inputType) {
-        if (hasData && data.includes('\n')) {
-          inputType = 'insertLineBreak';
-        } else if (hasData) {
-          inputType = 'insertText';
-        }
+      const rawData = (nativeEvent.data ?? pasteData ?? '') as string;
+      // textarea の value は CRLF/CR を LF に正規化する。manual に '\r' が残ると
+      // rendered(manual) と DOM が永久に食い違い、以後の差分同期の baseline が壊れる
+      const data = typeof rawData === 'string' ? rawData.replace(/\r\n?/g, '\n') : '';
+      if (data.length === 0) {
+        // keypress 合成（space 等）は nativeEvent.data を持たない → native 挿入 → W10 が同期
+        userOnBeforeInput?.(event);
+        return;
       }
+      // '\n' 単体 = Enter。複数行ペーストは本文どおり挿入する（`includes('\n')` で
+      // insertLineBreak 扱いにすると '\n' 1 個に潰れる）
+      const inputType = nativeEvent.inputType ?? (data === '\n' ? 'insertLineBreak' : 'insertText');
+      if (inputType !== 'insertText' && inputType !== 'insertLineBreak') {
+        userOnBeforeInput?.(event);
+        return;
+      }
+      const insert = inputType === 'insertLineBreak' ? '\n' : data;
 
       debugLog('🔄 handleBeforeInput processing:', {
         inputType,
-        data: data?.slice(0, 10),
+        data: data.slice(0, 10),
         currentManualText: manualText.slice(0, 30),
       });
 
@@ -188,112 +151,29 @@ export const useInputHandling = ({
         manualStart,
       );
 
-      const replaceRange = (text: string, start: number, end: number, insert: string) =>
-        text.slice(0, start) + insert + text.slice(end);
+      const updated = manualText.slice(0, manualStart) + insert + manualText.slice(manualEnd);
 
-      const wouldInsert =
-        inputType === 'insertLineBreak' || (inputType === 'insertText' && data.includes('\n'));
-      if (wouldInsert) {
-        const newManual = replaceRange(
-          manualText,
-          manualStart,
-          manualEnd,
-          inputType === 'insertLineBreak' ? '\n' : data,
-        );
-        const newlineCount = (newManual.match(/\n/g) || []).length;
-        if (newlineCount > maxNewlines) {
-          event.preventDefault();
-          userOnBeforeInput?.(event);
-          return;
-        }
-      }
-
-      let updated = manualText;
-      let newManualCaret = manualStart;
-
-      if (inputType === 'insertText') {
-        updated = replaceRange(manualText, manualStart, manualEnd, data);
-        newManualCaret = manualStart + (data ? data.length : 0);
-      } else if (inputType === 'insertLineBreak') {
-        updated = replaceRange(manualText, manualStart, manualEnd, '\n');
-        newManualCaret = manualStart + 1;
-      } else if (inputType === 'deleteContentBackward') {
-        debugLog('🗑️ beforeInput deleteContentBackward:', {
-          manualStart,
-          manualEnd,
-          manualText: manualText.slice(0, 30),
-        });
-
-        if (manualStart !== manualEnd) {
-          updated = replaceRange(manualText, manualStart, manualEnd, '');
-          newManualCaret = manualStart;
-        } else if (manualStart > 0) {
-          // UTF-16 caret 直前のセル（結合セグメント込み）を丸ごと削除
-          const deletion = deleteCellBeforeUtf16(manualText, manualStart);
-          if (!deletion) {
-            userOnBeforeInput?.(event);
-            return;
-          }
-          updated = deletion.text;
-          newManualCaret = deletion.caret;
-          const deletedChar = manualText.slice(
-            deletion.caret,
-            deletion.caret + (manualText.length - deletion.text.length),
-          );
-
-          debugLog('🗑️ Character deleted:', {
-            deletedChar,
-            newManualText: updated.slice(0, 30),
-            newCaret: newManualCaret,
-          });
-
-          debugLogGroup('🔥 Delete Operation Debug', () => {
-            console.log('Deleted character:', JSON.stringify(deletedChar));
-            console.log('Manual before:', JSON.stringify(manualText));
-            console.log('Manual after:', JSON.stringify(updated));
-            console.log('Manual caret: %d → %d', manualStart, newManualCaret);
-          });
-        } else if (manualStart === 0 && manualEnd === 0 && manualText.length > 0) {
-          const g = segmentGraphemesForGrid(manualText);
-          const deletedChar = g.shift();
-          updated = g.join('');
-          newManualCaret = 0;
-
-          debugLog('🗑️ Leading character deleted:', {
-            deletedChar,
-            newManualText: updated.slice(0, 30),
-            newCaret: newManualCaret,
-          });
-        } else {
-          userOnBeforeInput?.(event);
-          return;
-        }
-      } else if (inputType === 'deleteContentForward') {
-        if (manualStart !== manualEnd) {
-          updated = replaceRange(manualText, manualStart, manualEnd, '');
-          newManualCaret = manualStart;
-        } else {
-          const deletion = deleteCellAtUtf16(manualText, manualStart);
-          if (!deletion) {
-            userOnBeforeInput?.(event);
-            return;
-          }
-          updated = deletion.text;
-          newManualCaret = deletion.caret;
-        }
-      } else {
+      // 行数上限は拒否（截断すると末尾行が消える）。全プラットフォームで試みる —
+      // Android で preventDefault が効かなかった場合は W10 側の applyDomEdit が拒否する
+      if (countNewlines(updated) > GENKOUYOUSHI_GRID.rows - 1) {
+        event.preventDefault();
         userOnBeforeInput?.(event);
         return;
       }
 
-      // preventDefault を試みる（Android では効かない可能性あり）
+      // Android: textInput/beforeinput の preventDefault は IME 経路で信頼できない
+      // （W3C input-events #92）。先取りせず native に書かせ、input（W10）で DOM 差分同期する
+      if (getPlatformInfo().isAndroid) {
+        userOnBeforeInput?.(event);
+        return;
+      }
+
+      // 非 Android: 先取りして DOM と state を同時に更新する（desktop / iOS idle の実績経路）。
+      // preventDefault 済みなので後続 input は来ない — 「次の input で解除する」フラグは置かない
       event.preventDefault();
-      handledByBeforeInputRef.current = true;
-      awaitingNativeInputRef.current = true;
-      skipNextSyncRef.current = true;
 
       let finalManual = updated;
-      let finalManualCaret = newManualCaret;
+      let finalManualCaret = manualStart + insert.length;
       let finalWrapped = wrapAndMap(updated, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
 
       const sanitizedManual = stripAutoBreaksFromRendered(
@@ -337,35 +217,10 @@ export const useInputHandling = ({
         renderedAfter: finalWrapped.renderedText.slice(0, 30),
       });
 
-      // Android Chrome の場合: 状態更新は行うが、input イベントで DOM を再検証
-      const platformInfo = getPlatformInfo();
-      const isAndroidPath = GENKOUYOUSHI_ANDROID.enabled && platformInfo.isAndroidChrome;
-
-      if (isAndroidPath) {
-        // 期待する状態を保存（input イベントで検証用）
-        expectedStateRef.current = {
-          manualText: finalManual,
-          renderedText: finalWrapped.renderedText,
-          selectionStart: renderedCaret,
-          selectionEnd: renderedCaret,
-        };
-        pendingAndroidValidationRef.current = true;
-      }
-
-      // 常に DOM と状態を更新（Android でも）
-      // Android の場合、ブラウザが preventDefault() を無視して DOM を上書きする可能性があるため、
-      // input イベントで再検証・修正を行う
+      // DOM を先に canonical へ（state 更新後の W1 は「DOM === rendered」を見て書かない）
       if (textareaRef.current) {
-        const oldValue = textareaRef.current.value;
         textareaRef.current.value = finalWrapped.renderedText;
         textareaRef.current.setSelectionRange(renderedCaret, renderedCaret);
-
-        debugLog('✅ DOM updated:', {
-          oldValue: oldValue.slice(0, 30),
-          newValue: textareaRef.current.value.slice(0, 30),
-          caret: renderedCaret,
-          isAndroidPath,
-        });
       }
 
       setManualText(finalManual);
@@ -390,11 +245,115 @@ export const useInputHandling = ({
       setDisplayedText,
       textareaRef,
       coordinator,
-      handledByBeforeInputRef,
-      awaitingNativeInputRef,
-      skipNextSyncRef,
-      processedByKeydownRef,
+      isComposingRef,
     ],
+  );
+
+  /**
+   * DOM 差分同期: 変更前 manual（= 編集前の canonical DOM。W1 がシード済み）との diff で
+   * manual を復元し、行数上限は拒否・セル/units 上限は截断して DOM を canonical に戻す。
+   * 列位置ヒューリスティック（strip）は編集後 DOM では auto-break を誤認するので使わない。
+   */
+  const syncFromDom = useCallback(
+    (el: HTMLTextAreaElement, inputType: string, preEditSelection: SelectionRange | null) => {
+      const result = applyDomEdit(
+        manualText,
+        el.value,
+        el.selectionStart ?? el.value.length,
+        inputType,
+        preEditSelection,
+      );
+
+      // DOM を先に canonical へ（state 更新後の W1 は「DOM === rendered」を見て書かない）。
+      // 書き換え不要なら native の caret には触らない（IME との干渉を最小化）
+      if (el.value !== result.renderedText) {
+        el.value = result.renderedText;
+        el.setSelectionRange(result.renderedCaret, result.renderedCaret);
+      }
+
+      if (result.manual !== manualText) {
+        setManualText(result.manual);
+        setDisplayedText(result.renderedText);
+        coordinator.notifyIdleManual(result.manual);
+      }
+      updateCaret();
+
+      debugLog('✅ synced from DOM:', {
+        inputType,
+        manualText: result.manual.slice(0, 30),
+        renderedText: result.renderedText.slice(0, 30),
+      });
+    },
+    [coordinator, manualText, setDisplayedText, setManualText, updateCaret],
+  );
+
+  /**
+   * 現在の選択範囲を manual（auto-break を除いた本文）として取り出す。
+   * DOM が canonical な idle でのみ写像できる（それ以外は null = native に任せる）。
+   */
+  const selectedManual = useCallback(
+    (el: HTMLTextAreaElement): { text: string; start: number; end: number } | null => {
+      if (isComposingRef.current || coordinator.phaseRef.current !== 'idle') return null;
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? start;
+      if (start === end) return null;
+      const maps = buildIosWrapMapsUtf16(
+        manualText,
+        GENKOUYOUSHI_GRID.cols,
+        GENKOUYOUSHI_GRID.rows,
+      );
+      if (el.value !== maps.renderedText) return null;
+      const manualStart = Math.min(
+        maps.renderedToManualUtf16[start] ?? manualText.length,
+        manualText.length,
+      );
+      const manualEnd = Math.min(
+        maps.renderedToManualUtf16[end] ?? manualText.length,
+        manualText.length,
+      );
+      return { text: manualText.slice(manualStart, manualEnd), start, end };
+    },
+    [coordinator, isComposingRef, manualText],
+  );
+
+  /**
+   * コピー: textarea の value には auto-break '\n' が含まれるため、そのまま clipboard に乗ると
+   * 貼り付け先（この入力欄自身を含む）で手動改行に化ける。選択範囲を manual に写像して書く。
+   * consumer の onCopy は先に呼び、preventDefault 済み（独自 payload / 拒否）なら何もしない
+   */
+  const handleCopy = useCallback<React.ClipboardEventHandler<HTMLTextAreaElement>>(
+    (event) => {
+      userOnCopy?.(event);
+      if (event.isDefaultPrevented()) return;
+      const selection = selectedManual(event.currentTarget);
+      if (selection && event.clipboardData) {
+        event.preventDefault();
+        event.clipboardData.setData('text/plain', selection.text);
+      }
+    },
+    [selectedManual, userOnCopy],
+  );
+
+  /**
+   * カット: コピーと同じ payload を書き、選択範囲の削除は setRangeText + DOM 差分同期で行う。
+   * consumer の onCut は native 転送時と同じく「既定動作の前」に呼び、preventDefault 済みなら
+   * 削除も payload も行わない（取り消せる契約を維持）
+   */
+  const handleCut = useCallback<React.ClipboardEventHandler<HTMLTextAreaElement>>(
+    (event) => {
+      userOnCut?.(event);
+      if (event.isDefaultPrevented()) return;
+      const el = event.currentTarget;
+      const selection = selectedManual(el);
+      if (!selection || !event.clipboardData) {
+        return; // native cut → input(deleteByCut) → syncFromDom
+      }
+      event.preventDefault();
+      event.clipboardData.setData('text/plain', selection.text);
+      el.setRangeText('', selection.start, selection.end, 'start'); // input は発火しない
+      syncFromDom(el, 'deleteByCut', { start: selection.start, end: selection.end });
+    },
+    [selectedManual, syncFromDom, userOnCut],
   );
 
   const handleInput = useCallback<React.FormEventHandler<HTMLTextAreaElement>>(
@@ -427,295 +386,31 @@ export const useInputHandling = ({
         return;
       }
 
-      if (processedByKeydownRef.current) {
-        processedByKeydownRef.current = false;
-        debugLog('⏭️ handleInput skipped (processed by keydown fallback)');
-        userOnInput?.(event);
-        return;
-      }
-
-      // Android 検証処理：ブラウザが preventDefault() を無視して DOM を変更した場合に修正
-      if (pendingAndroidValidationRef.current && expectedStateRef.current) {
-        // IME composition 中は検証を延期（変換候補が消える問題を防止）
-        if (isComposingRef.current) {
-          pendingAndroidValidationRef.current = false;
-          expectedStateRef.current = null;
-          userOnInput?.(event);
-          return;
-        }
-
-        pendingAndroidValidationRef.current = false;
-
-        const currentDOMValue = event.currentTarget.value;
-        const currentSelStart = event.currentTarget.selectionStart ?? 0;
-        const currentSelEnd = event.currentTarget.selectionEnd ?? currentSelStart;
-        const expected = expectedStateRef.current;
-
-        // DOM と selection の両方を検証
-        // Unicode 正規化（NFC）を適用して比較（IME が NFD で入力する可能性があるため）
-        const normalizedDOM = currentDOMValue.normalize('NFC');
-        const normalizedExpected = expected.renderedText.normalize('NFC');
-        const isDOMMismatch = normalizedDOM !== normalizedExpected;
-        const isSelectionMismatch =
-          currentSelStart !== expected.selectionStart || currentSelEnd !== expected.selectionEnd;
-
-        if (isDOMMismatch || isSelectionMismatch) {
-          // ブラウザが preventDefault() を無視して DOM を変更した（Android Chrome の動作）
-          if (!GENKOUYOUSHI_ANDROID.validationOnly) {
-            // DOM を期待値に修正（状態は beforeInput で既に更新済み）
-            event.currentTarget.value = expected.renderedText;
-            event.currentTarget.setSelectionRange(expected.selectionStart, expected.selectionEnd);
-
-            // 次の useEffect での同期をスキップ
-            skipNextSyncRef.current = true;
-
-            updateCaret();
-          }
-        }
-
-        expectedStateRef.current = null;
-        handledByBeforeInputRef.current = false;
-        awaitingNativeInputRef.current = false;
-        userOnInput?.(event);
-        return;
-      }
-
-      if (handledByBeforeInputRef.current) {
-        handledByBeforeInputRef.current = false;
-        awaitingNativeInputRef.current = false;
-        debugLog('⏭️ handleInput skipped (handled by beforeInput)');
-        userOnInput?.(event);
-        return;
-      }
-
+      const inputType = nativeEvent?.inputType ?? '';
       const isComposingInput =
         isComposingRef.current ||
         nativeEvent?.isComposing ||
-        nativeEvent?.inputType?.startsWith?.('insertComposition');
+        inputType.startsWith('insertComposition');
 
       if (isComposingInput) {
+        // 変換中の DOM は compositionend（W4）が差分同期する
         userOnInput?.(event);
         return;
       }
 
-      // Android で composition が終わった直後の入力を処理
-      // Slate のアプローチ: DOM から状態を同期（reconciliation）
-      const platformInfo = getPlatformInfo();
-      const isAndroidPath = GENKOUYOUSHI_ANDROID.enabled && platformInfo.isAndroidChrome;
-
-      if (isAndroidPath && !handledByBeforeInputRef.current) {
-        // Android で beforeInput が処理されなかった場合（preventDefault が効かなかった）
-        // DOM の値を信頼して状態を同期
-        const currentDOMValue = event.currentTarget.value;
-        const currentCaret = event.currentTarget.selectionStart ?? 0;
-        // capManualForIdle: preventDefault が効かず native が書いた値にも 54 セル/units
-        // 上限を適用（native maxLength は除去済みのため、ここが Android paste の上限）
-        const manualOnly = coordinator.capManualForIdle(
-          stripAutoBreaksFromRendered(currentDOMValue, GENKOUYOUSHI_GRID.cols),
-        );
-        const nextWrapped = wrapAndMap(manualOnly, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-
-        // DOM と rendered が一致しない場合のみ更新
-        if (currentDOMValue !== nextWrapped.renderedText) {
-          event.currentTarget.value = nextWrapped.renderedText;
-          // caret 位置を調整（auto-break の影響を考慮）
-          const adjustedCaret = Math.min(currentCaret, nextWrapped.renderedText.length);
-          event.currentTarget.setSelectionRange(adjustedCaret, adjustedCaret);
-          updateCaret();
-        }
-
-        if (manualOnly !== manualText) {
-          setManualText(manualOnly);
-          setDisplayedText(nextWrapped.renderedText);
-          skipNextSyncRef.current = true;
-        }
-
-        userOnInput?.(event);
-        return;
-      }
-
-      const currentValue = event.currentTarget.value;
-      const inputType = nativeEvent?.inputType ?? '';
-
-      // inputType ベースの削除検出（拡張版）
-      const isDeletionByInputType = isDeletionInputType(inputType);
-
-      // 従来の keydown ベースの検出と組み合わせ
-      const isDeletionOperation = isDeletionByInputType || lastDeleteKeyRef.current !== null;
-
-      // Android で keydown が取得できなかった場合のフォールバック
-      const isAndroidDeletionFallback =
-        isDeletionByInputType && !lastDeleteKeyRef.current && isAndroidChrome();
-
-      if (isAndroidDeletionFallback && GENKOUYOUSHI_ANDROID.enabled) {
-        // DOM の値から manual テキストを抽出
-        const manualOnly = stripAutoBreaksFromRendered(currentValue, GENKOUYOUSHI_GRID.cols);
-        const nextWrapped = wrapAndMap(manualOnly, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-
-        // caret 位置を現在の DOM から取得
-        const currentCaret = event.currentTarget.selectionStart ?? 0;
-
-        // DOM と状態を同期
-        if (event.currentTarget.value !== nextWrapped.renderedText) {
-          event.currentTarget.value = nextWrapped.renderedText;
-        }
-
-        // caret 位置を調整（auto-break の影響を考慮）
-        const adjustedCaret = Math.min(currentCaret, nextWrapped.renderedText.length);
-        event.currentTarget.setSelectionRange(adjustedCaret, adjustedCaret);
-
-        setManualText(manualOnly);
-        setDisplayedText(nextWrapped.renderedText);
-        skipNextSyncRef.current = true;
-        updateCaret();
-
-        userOnInput?.(event);
-        return;
-      }
-
-      if (isDeletionOperation && !handledByBeforeInputRef.current) {
-        // W5 と同じ UTF-16 境界写像（セグメント表は selection の UTF-16 offset と非互換）
-        const snapshot = buildIosWrapMapsUtf16(
-          manualText,
-          GENKOUYOUSHI_GRID.cols,
-          GENKOUYOUSHI_GRID.rows,
-        );
-        const selStart = keydownSelStartRef.current ?? textareaRef.current?.selectionStart ?? 0;
-        const selEnd = keydownSelEndRef.current ?? textareaRef.current?.selectionEnd ?? selStart;
-        const manualStart = Math.min(
-          snapshot.renderedToManualUtf16[Math.min(selStart, snapshot.renderedText.length)] ??
-            manualText.length,
-          manualText.length,
-        );
-        const manualEnd = Math.min(
-          snapshot.renderedToManualUtf16[Math.min(selEnd, snapshot.renderedText.length)] ??
-            manualText.length,
-          manualText.length,
-        );
-
-        let updated = manualText;
-        let newManualCaret = manualStart;
-
-        if (manualStart !== manualEnd) {
-          updated = manualText.slice(0, manualStart) + manualText.slice(manualEnd);
-          newManualCaret = manualStart;
-        } else if (lastDeleteKeyRef.current === 'Backspace') {
-          const deletion = deleteCellBeforeUtf16(manualText, manualStart);
-          if (deletion) {
-            updated = deletion.text;
-            newManualCaret = deletion.caret;
-          } else {
-            lastDeleteKeyRef.current = null;
-            keydownSelStartRef.current = null;
-            keydownSelEndRef.current = null;
-            userOnInput?.(event);
-            return;
-          }
-        } else if (lastDeleteKeyRef.current === 'Delete') {
-          const deletion = deleteCellAtUtf16(manualText, manualStart);
-          if (deletion) {
-            updated = deletion.text;
-            newManualCaret = deletion.caret;
-          } else {
-            lastDeleteKeyRef.current = null;
-            keydownSelStartRef.current = null;
-            keydownSelEndRef.current = null;
-            userOnInput?.(event);
-            return;
-          }
-        }
-
-        const wrappedNext = wrapAndMap(updated, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-        const renderedCaret =
-          buildIosWrapMapsUtf16(updated, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows)
-            .manualToRenderedUtf16[Math.min(newManualCaret, updated.length)] ??
-          wrappedNext.renderedText.length;
-
-        if (textareaRef.current) {
-          textareaRef.current.value = wrappedNext.renderedText;
-          textareaRef.current.setSelectionRange(renderedCaret, renderedCaret);
-        }
-
-        setManualText(updated);
-        setDisplayedText(wrappedNext.renderedText);
-        updateCaret();
-        coordinator.notifyIdleManual(updated);
-        lastDeleteKeyRef.current = null;
-        keydownSelStartRef.current = null;
-        keydownSelEndRef.current = null;
-        userOnInput?.(event);
-        return;
-      }
-
-      debugLog('⚙️ handleInput processing:', {
-        currentValue: currentValue.slice(0, 30),
-        manualText: manualText.slice(0, 30),
-        inputType,
-      });
-
-      const manualOnly = stripAutoBreaksFromRendered(currentValue, GENKOUYOUSHI_GRID.cols);
-      let nextManual = manualOnly;
-      let nextWrapped = wrapAndMap(nextManual, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-
-      const sanitizedManual = stripAutoBreaksFromRendered(
-        nextWrapped.renderedText,
-        GENKOUYOUSHI_GRID.cols,
-      );
-      if (sanitizedManual !== nextManual) {
-        nextManual = sanitizedManual;
-        nextWrapped = wrapAndMap(nextManual, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-      }
-
-      // 54 セル上限（paste 等の一括投入をここで截断 — native maxLength は除去済み）
-      const cappedNextManual = coordinator.capManualForIdle(nextManual);
-      if (cappedNextManual !== nextManual) {
-        nextManual = cappedNextManual;
-        nextWrapped = wrapAndMap(nextManual, GENKOUYOUSHI_GRID.cols, GENKOUYOUSHI_GRID.rows);
-      }
-
-      // DOM は常に clamp 後の rendered へ正規化する（state 差分の外で行う —
-      // 満杯時の paste は截断後 nextManual === manualText となり、内側に置くと
-      // textarea だけ上限超過のまま残って DOM・state・キャレットが再び食い違う）
-      if (textareaRef.current && textareaRef.current.value !== nextWrapped.renderedText) {
-        textareaRef.current.value = nextWrapped.renderedText;
-      }
-
-      if (nextManual !== manualText) {
-        setManualText(nextManual);
-        setDisplayedText(nextWrapped.renderedText);
-        coordinator.notifyIdleManual(nextManual);
-      }
-
-      debugLog('✅ handleInput completed:', {
-        finalManualText: nextManual.slice(0, 30),
-        finalRenderedText: nextWrapped.renderedText.slice(0, 30),
-        domValue: textareaRef.current?.value.slice(0, 30),
-        wasDeletionOperation: isDeletionOperation,
-      });
+      // 編集前 selection（keydown / select で記録）: 削除が「自動改行だけを選択して消した」のか
+      // 「行頭で collapsed Backspace した」のかは編集後 DOM だけでは区別できない
+      syncFromDom(event.currentTarget, inputType, preEditSelectionRef.current);
 
       userOnInput?.(event);
     },
-    [
-      userOnInput,
-      manualText,
-      setManualText,
-      textareaRef,
-      setDisplayedText,
-      updateCaret,
-      coordinator,
-      isComposingRef,
-      handledByBeforeInputRef,
-      awaitingNativeInputRef,
-      skipNextSyncRef,
-      processedByKeydownRef,
-      lastDeleteKeyRef,
-      keydownSelStartRef,
-      keydownSelEndRef,
-    ],
+    [userOnInput, coordinator, isComposingRef, preEditSelectionRef, syncFromDom],
   );
 
   return {
     handleBeforeInput,
     handleInput,
+    handleCopy,
+    handleCut,
   };
 };

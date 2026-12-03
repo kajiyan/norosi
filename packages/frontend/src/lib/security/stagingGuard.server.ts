@@ -22,10 +22,6 @@ import { createHash, timingSafeEqual } from 'crypto';
  *     forwards Authorization to the origin (Managed-AllViewerExceptHostHeader),
  *     so a legitimate operator request still carries it.
  *
- * Deliberately separate from `experimentGate.server.ts` (`isMintOverrideAllowed`):
- * a destructive admin route must not share its gate with the experiment/mint
- * override, so a future change to one can't silently open the other.
- *
  * `process.env` is read at call time (default params) so tests can inject.
  */
 

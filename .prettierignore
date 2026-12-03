@@ -22,3 +22,7 @@ packages/frontend/src/lib/og/fonts.embedded.json
 # Not ours to format — the minified bundles would fail Prettier's parser, and the
 # proprietary engine must stay byte-for-byte original.
 packages/frontend/public/vendor/
+
+# GA4 Data API download manifests written by analytics/ga4/download.py (json.dumps).
+# Regenerate with the script; do not hand-format.
+analytics/ga4/*/_manifest.json

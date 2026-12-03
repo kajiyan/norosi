@@ -55,8 +55,8 @@ cp .env.example .env
 # GRAPH_STUDIO_DEPLOY_KEY=your-deploy-key-here
 
 # 4. Verify configuration in config/amoy.json
-# - address: "0xE6039D476D85098A61Fc7aB60aB78439852C5B83"
-# - startBlock: 39616622
+# - address: "0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0"
+# - startBlock: 52641152
 
 # 5. One-command deploy (authenticate + build + deploy)
 pnpm deploy:amoy:full
@@ -107,8 +107,8 @@ Network settings are managed via JSON config files. Verify the appropriate confi
 ```json
 {
   "network": "polygon-amoy",
-  "address": "0xE6039D476D85098A61Fc7aB60aB78439852C5B83",
-  "startBlock": 39616622
+  "address": "0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0",
+  "startBlock": 52641152
 }
 ```
 
@@ -132,7 +132,7 @@ Network settings are managed via JSON config files. Verify the appropriate confi
 
 1. **Amoy (Polygon)**:
    - Go to [OKLink Amoy Explorer](https://www.oklink.com/amoy)
-   - Search for contract address: `0xE6039D476D85098A61Fc7aB60aB78439852C5B83`
+   - Search for contract address: `0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0`
    - Note the **"Created at Block"** number
 
 ### Step 4: Install Dependencies
@@ -207,7 +207,7 @@ After testing in Studio:
 
 ## Network-Specific Instructions
 
-### Deploying to Amoy (Polygon zkEVM Testnet)
+### Deploying to Amoy (Polygon PoS testnet)
 
 **Recommended for**: Latest contract version with all features
 
@@ -225,8 +225,8 @@ pnpm deploy:amoy:full
 **Current Configuration**:
 
 - Network: `polygon-amoy`
-- Contract: `0xE6039D476D85098A61Fc7aB60aB78439852C5B83` (V4.1 key-compromise redeploy; V4.0 deprecated)
-- Start Block: `39616622`
+- Contract: `0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0` (V5.0 — the Mainnet V2 code; V4.1 `0xE603…5B83` paused)
+- Start Block: `52641152`
 - Studio slug: `norosi-dev` (Amoy) / `norosi` (Polygon Mainnet)
 - Features: All latest (4-level H3, colorIndex, treeIndex, decimal encoding, maxChildDistance)
 
@@ -464,8 +464,8 @@ grep "event FumiMinted" subgraph.template.yaml
 // Edit config/amoy.json
 {
   "network": "polygon-amoy",
-  "address": "0xE6039D476D85098A61Fc7aB60aB78439852C5B83",
-  "startBlock": 39000000
+  "address": "0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0",
+  "startBlock": 52000000
 }
 ```
 

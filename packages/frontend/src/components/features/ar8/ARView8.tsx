@@ -1,6 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import { useTranslations } from 'next-intl';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDispatch } from 'react-redux';
 
@@ -48,7 +49,8 @@ const Ar8DetailOverlay = dynamic(() => import('./Ar8DetailOverlay'), { ssr: fals
  *
  * Binding decision (plan §5.1 / ar8/README.md): the **A-Frame** binding
  * (`<a-scene xrlayers>` + `<a-entity xrlayerscene="name: sky">`) is used because it
- * is the one device-verified in `public/ar8-poc/index.html` — the lowest-risk path.
+ * is the one device-verified on the self-hosted PoC page (tag `ar8-poc-final`) — the
+ * lowest-risk path.
  * The vanilla `XR8.Threejs` binding and the unproven R3F bridge (Option B) are not
  * pursued.
  *
@@ -65,14 +67,49 @@ const Ar8DetailOverlay = dynamic(() => import('./Ar8DetailOverlay'), { ssr: fals
  * proprietary binary in CI. This is the SAME flag the Phase-7 ViewToggle will use
  * as the engine-boot gate (no second engine flag).
  *
- * Navigation contract: leaving `/ar8` — via a hard reload OR an in-app soft
- * navigation (the global ClientLayout chrome renders `<Link>`s over the scene) —
- * runs the cleanup, which calls `XR8.stop()` to release the camera MediaStream +
- * render loop. Without that, a soft-nav-away would leave the camera running
- * (Codex P1). The engine module + injected scripts stay resident, so a remount
- * restarts via the new scene's `XR8.run()`. React StrictMode is off
- * (`reactStrictMode: false`), so the only remount the guards cover is a genuine
- * route re-enter / re-keyed parent with the engine left resident.
+ * Navigation contract (Issue #386; Codex on PR #389): the Map ⇄ AR switch is a
+ * client-side navigation, so this component is unmounted and remounted within ONE
+ * document. The engine cannot survive a scene re-creation: once XR8 has run in a
+ * document, a NEW `xrweb` component never initialises again — its init calls
+ * `XrController.configure({ scale })`, which throws "[XR] Scale can only be
+ * changed before calling XR8.run()" (the engine's has-run flag is module state
+ * that is never reset) and the throw skips re-adding world tracking (reproduced
+ * in headless Chromium). So the `<a-scene>` is created ONCE per document, in a
+ * body-level host outside the React tree, and then PARKED on every exit and
+ * RE-ACTIVATED on the next visit.
+ *
+ * Parking uses the engine's own pause/resume, NOT `XR8.stop()` + a re-run:
+ *  - `XR8.stop()` fires the binding's `onSessionDetach`, which nulls the stored
+ *    `runConfig`, so the binding's `runxr` would `XR8.run(null)`; and after a
+ *    stop `XR8.pause()`/`XR8.resume()` only warn, so the `xrconfig` component's
+ *    `g.paused` (which turns `renderer.render` into a no-op) can never be
+ *    cleared again — a frozen second visit on a real iPhone.
+ *  - `scene.pause()` routes to `xrconfig.pause` → `XR8.pause()`: the camera
+ *    MediaStream tracks are STOPPED (indicator off), engine processing stops,
+ *    and A-Frame's render becomes a no-op (no GPU work while parked). The
+ *    engine's visibilitychange handler only acts while running AND not paused,
+ *    so a tab switch while parked cannot bring the camera back.
+ *  - `scene.play()` routes to `xrconfig.play` → `XR8.resume()`: the camera is
+ *    re-acquired (no new prompt in the same page session) and the pipeline's
+ *    `onResume` clears `g.paused`. The session, `runConfig` and SLAM state stay.
+ *  The engine's lifecycle is observed with a tiny camera pipeline module that
+ *  lives for the document (`onSessionAttach` / `onSessionDetach` / `onPaused` /
+ *  `onResume`) — there is no public "is running" API, and camera statuses fire
+ *  before the session is ready. Leaving DURING startup cannot pause anything
+ *  (the engine ignores pause until the session attached), so the park is
+ *  deferred and performed right after `onSessionAttach` — the camera must not
+ *  stay on under the Map. A startup that failed before any session attached
+ *  (camera denied) is retried via the binding's `runxr`; a session the engine
+ *  itself tore down after attaching (xrextras runtime error → XR8.stop(), which
+ *  nulls runConfig) cannot be re-run and surfaces as the init error instead.
+ *  xrextras' body-level overlays (loading / error / prompt) are hidden by CSS
+ *  while parked (`html.ar8-parked`, globals.css) so they cannot cover the Map.
+ * One scene also means one WebGL context and one set of 8frame's never-removed
+ * window/document listeners for the document lifetime, instead of one leaked
+ * set per visit. Per-visit wiring (camera-status fallback, iOS motion prompt,
+ * Norosi placement, context-loss hook) is attached on mount and removed on
+ * unmount, and every async callback checks `cancelled` before dispatching so a
+ * prompt answered after leaving AR cannot flip Redux under the Map page.
  */
 
 const ENGINE_8THWALL = process.env.NEXT_PUBLIC_AR_ENGINE === '8thwall';
@@ -82,6 +119,103 @@ const GPS_DEBUG = process.env.NEXT_PUBLIC_AR8_GPS_DEBUG === '1';
 // Opt-in Norosi render debug aid (Gate 4 heritage) — adds one static production
 // smoke shader to the sky layer at a fixed offset. Default off.
 const NOROSI_DEBUG = process.env.NEXT_PUBLIC_AR8_NOROSI_DEBUG === '1';
+
+/**
+ * The engine scene for this document (see the Navigation contract above). `host`
+ * is a fixed, full-viewport div prepended to <body> so it paints BELOW the route's
+ * positioned `<main>` (same stacking level, earlier in tree order) and below the
+ * z-40 / z-50 chrome; hidden while the user is off the AR route.
+ */
+let persistentScene: { host: HTMLDivElement; scene: HTMLElement } | null = null;
+/**
+ * Document-lifetime engine lifecycle (see the Navigation contract), fed by the
+ * `norosi-ar-lifecycle` pipeline module registered once before the first run.
+ */
+const engine = {
+  /** A run was requested (scene connected / runxr) and has not attached or failed yet. */
+  startPending: false,
+  /** A camera session is attached (onSessionAttach … onSessionDetach). */
+  attached: false,
+  /** The engine itself detached an attached session (runtime error → XR8.stop()). */
+  detachedByEngine: false,
+  /** We parked the scene with `scene.pause()` and owe it a `scene.play()`. */
+  scenePaused: false,
+  /** The user is off the AR route; a session attaching now must be parked at once. */
+  parkRequested: false,
+};
+const LIFECYCLE_MODULE = 'norosi-ar-lifecycle';
+let lifecycleModuleAdded = false;
+
+type XR8Api = {
+  addCameraPipelineModule?: (module: Record<string, unknown>) => void;
+};
+const xr8 = () => window.XR8 as XR8Api | undefined;
+
+/** Park the live scene: `xrconfig.pause` → `XR8.pause()` (camera tracks stopped,
+ *  render gated). Only ever called with an attached, un-paused session. */
+function parkScene(scene: ASceneEl) {
+  scene.pause?.();
+  engine.scenePaused = true;
+}
+
+/** Test seam: forget the document-level scene and engine state (jsdom keeps one
+ *  document across tests, production never calls this). */
+export function __resetAr8ForTests() {
+  persistentScene?.host.remove();
+  persistentScene = null;
+  lifecycleModuleAdded = false;
+  Object.assign(engine, {
+    startPending: false,
+    attached: false,
+    detachedByEngine: false,
+    scenePaused: false,
+    parkRequested: false,
+  });
+}
+
+function addLifecycleModule() {
+  if (lifecycleModuleAdded) return;
+  const api = xr8();
+  if (!api?.addCameraPipelineModule) return;
+  api.addCameraPipelineModule({
+    name: LIFECYCLE_MODULE,
+    onSessionAttach: () => {
+      engine.startPending = false;
+      engine.attached = true;
+      engine.detachedByEngine = false;
+      if (engine.parkRequested && persistentScene) {
+        // Left during startup: park as soon as the engine will accept it, but
+        // after the engine's own attach callbacks have finished.
+        const scene = persistentScene.scene as ASceneEl;
+        setTimeout(() => {
+          if (engine.parkRequested && engine.attached && !engine.scenePaused) parkScene(scene);
+        }, 0);
+      }
+    },
+    onSessionDetach: () => {
+      engine.attached = false;
+      engine.startPending = false;
+      // We never call XR8.stop(); a detach is the engine's own teardown.
+      engine.detachedByEngine = true;
+    },
+    // A failed camera start (denied / no camera) ends the pending run — observed
+    // here, for the document, so a failure that lands AFTER the user left AR
+    // still clears the flag; nothing attached, so the binding's runConfig stays
+    // usable for the retry on the next visit.
+    onCameraStatusChange: ({ status }: { status?: string }) => {
+      if (status === 'failed') engine.startPending = false;
+    },
+  });
+  lifecycleModuleAdded = true;
+}
+
+type ASceneEl = HTMLElement & {
+  canvas?: HTMLCanvasElement;
+  pause?: () => void;
+  play?: () => void;
+  resize?: () => void;
+  renderer?: { resetState?: () => void };
+};
 
 // Self-hosted engine scripts, loaded in THIS order: 8frame defines AFRAME;
 // xrextras + landing-page register A-Frame components; xr.js boots window.XR8 and
@@ -96,8 +230,8 @@ const ENGINE_SCRIPTS = [
 
 const ENGINE_TIMEOUT_MS = 20000;
 
-const ERROR_ASSETS = 'The 8th Wall engine assets under /vendor/8thwall/ failed to load.';
-const ERROR_INIT = 'The 8th Wall engine didn’t finish initializing. Reload the page to try again.';
+// Which boot failure to show; the copy is Ar.engine.error.<kind>.
+type EngineError = 'assets' | 'init';
 
 declare global {
   interface Window {
@@ -108,13 +242,14 @@ declare global {
 type Status = 'placeholder' | 'loading' | 'ready' | 'error';
 
 export default function ARView8() {
+  const t = useTranslations('Ar');
   const containerRef = useRef<HTMLDivElement>(null);
   // The exact <a-scene> node we appended — removed by reference in cleanup (a
   // re-query through containerRef could miss it after a ref swap) and used as the
   // per-mount "already started" guard.
   const sceneRef = useRef<HTMLElement | null>(null);
   const [status, setStatus] = useState<Status>(ENGINE_8THWALL ? 'loading' : 'placeholder');
-  const [errorMsg, setErrorMsg] = useState('');
+  const [engineError, setEngineError] = useState<EngineError>('init');
   // The imperative placement's setNFTs, captured once attached; the bridge pushes the
   // nearby-NFT diff through it. nftBridgeReady gates rendering the bridge until then.
   const placementSetNftsRef = useRef<NorosiPlacement['setNFTs'] | null>(null);
@@ -137,34 +272,59 @@ export default function ARView8() {
   //    deliberately NOT invoked. Single losses are therefore left to the
   //    engine + browser (no-op here); the hook still counts them.
   //  - threshold: identical to /ar — toast, then setViewMode('map') after a
-  //    ~300 ms display window; the route-level fallback effect in the /ar8
-  //    page performs the actual hardReplace exit (same as the permission
+  //    ~300 ms display window; the route-level fallback effect in the /ar
+  //    page performs the actual `router.replace` exit (same as the permission
   //    fallbacks).
   const [engineCanvas, setEngineCanvas] = useState<HTMLCanvasElement | null>(null);
   const onContextLossThresholdExceeded = useCallback(() => {
     addToast({
       type: 'warning',
-      message: 'AR view became unstable. Switched to Map view.',
+      message: t('toast.contextLost'),
       duration: 6000,
     });
     window.setTimeout(() => {
       dispatch(setViewMode('map'));
     }, 300);
-  }, [addToast, dispatch]);
+  }, [addToast, dispatch, t]);
   const noopContextLoss = useCallback(() => {}, []);
   useWebGLContextLossFallback(engineCanvas, {
     onSingleLoss: noopContextLoss,
     onThresholdExceeded: onContextLossThresholdExceeded,
   });
 
+  // The `landing-page` attribute (see startScene), copy included: the component
+  // renders `promptPrefix <url> promptSuffix` with the URL on its own line, and
+  // mediaAlt is the alt of its og:image preview. A-Frame splits the attribute on
+  // ';' and each pair at its first ':', so a translation must not contain ';'
+  // (an empty value falls back to the English default). English passes the
+  // bundle defaults verbatim.
+  const landingPage = [
+    'backgroundColor: #0a0a0a',
+    'textColor: white',
+    'font: var(--font-ja-lead,) var(--font-inter), sans-serif',
+    `promptPrefix: ${t('landing.promptPrefix')}`,
+    `promptSuffix: ${t('landing.promptSuffix')}`,
+    `vrPromptPrefix: ${t('landing.vrPromptPrefix')}`,
+    `mediaAlt: ${t('landing.mediaAlt')}`,
+  ].join('; ');
+
   useEffect(() => {
     if (!ENGINE_8THWALL) return;
+
+    // This visit is active: clear whatever an earlier exit left behind, BEFORE the
+    // engine can attach. Leaving the very first visit while the scripts were still
+    // loading (or after a failed load) parks nothing but still records the intent;
+    // without this reset the next, successful boot would pause itself on attach
+    // and keep its overlays hidden (Codex P1 on #389).
+    engine.parkRequested = false;
+    document.documentElement.classList.remove('ar8-parked');
 
     let cancelled = false;
     let pollId: ReturnType<typeof setInterval> | undefined;
     let gpsCleanup: GpsDebugCleanup | undefined;
     let placementCleanup: (() => void) | undefined;
     let nftPermClick: ((e: Event) => void) | undefined;
+    let onCameraStatus: ((e: Event) => void) | undefined;
     const onXrLoaded = () => startScene();
 
     // Neutralize the vendored scripts' hostile GLOBAL CSS (xrextras injects an
@@ -256,17 +416,9 @@ export default function ARView8() {
       );
     }
 
-    function startScene() {
-      // sceneRef guards same-mount re-entry — the immediate XR8 check, the
-      // `xrloaded` event, and the poll all funnel here; `cancelled` guards an
-      // async resolve after unmount.
-      if (cancelled || sceneRef.current) return;
-      const container = containerRef.current;
-      if (!container) return;
-      if (pollId) clearInterval(pollId);
-      window.removeEventListener('xrloaded', onXrLoaded);
-
-      const scene = document.createElement('a-scene');
+    // Everything that belongs to THIS visit, attached to the (new or parked)
+    // scene before the engine (re)starts and removed in the cleanup below.
+    function wireVisit(scene: ASceneEl) {
       // Camera-permission denial → Map fallback (faithful to /ar's intent in
       // `handleCameraError`: NotAllowedError sends the user back to the Map).
       // The engine owns the camera (no app getUserMedia to observe), but its
@@ -282,12 +434,17 @@ export default function ARView8() {
       //  2. If `reason` is ABSENT (an engine variant that drops the internal
       //     field), fall back to the documented Permissions API: a 'denied'
       //     camera permission state confirms the denial.
-      // The route-level effect in the /ar8 page then performs the actual
-      // hardReplace → buildMapPath.
-      scene.addEventListener('camerastatuschange', (e: Event) => {
+      // The route-level effect in the /ar page then performs the actual
+      // `router.replace` → buildMapPath. Both the handler and the async
+      // Permissions result check `cancelled`: with the client-side navigation a
+      // late result would otherwise land in the live store after the user has
+      // left AR and the Map page has already cleared the flag (Codex P2 on #389).
+      onCameraStatus = (e: Event) => {
+        if (cancelled) return;
         const detail = (e as CustomEvent<{ status?: string; reason?: string }>).detail;
         if (detail?.status !== 'failed') return;
         const denied = () => {
+          if (cancelled) return;
           console.log('[VIEW_SWITCH] Camera permission denied → fallback to MapView');
           dispatch(setArPermissionDenied(true));
           dispatch(setViewMode('map'));
@@ -314,7 +471,92 @@ export default function ARView8() {
         } catch {
           // Same: keep the engine overlay.
         }
-      });
+      };
+      scene.addEventListener('camerastatuschange', onCameraStatus);
+
+      // Request iOS motion permission SYNCHRONOUSLY on the first tap. The placement
+      // chunk loads async, so its own listener would miss the engine's landing-page
+      // tap (Codex); register here, before the import. Page-wide grant ⇒ the
+      // placement's orientation listeners then receive events. The result is
+      // ignored once this visit is over (`cancelled`): if the first tap in AR is
+      // the Map toggle, the prompt outlives the route — a denial answered on the
+      // Map must not hide the AR toggle there (Codex P2 on #389).
+      const doe = window.DeviceOrientationEvent as unknown as
+        | { requestPermission?: () => Promise<unknown> }
+        | undefined;
+      if (doe && typeof doe.requestPermission === 'function') {
+        nftPermClick = () => {
+          // Non-granted / rejected → Map fallback, faithful to /ar's
+          // `DeviceOrientationControls` (without orientation the geo-wrapper can
+          // never north-align, so every Norosi would sit at a wrong real-world
+          // bearing — a silent failure worse than leaving the route).
+          const denied = () => {
+            if (cancelled) return;
+            console.log('[VIEW_SWITCH] Orientation permission denied → fallback to MapView');
+            dispatch(setArPermissionDenied(true));
+            dispatch(setViewMode('map'));
+          };
+          doe
+            .requestPermission?.()
+            .then((result) => {
+              if (result !== 'granted') denied();
+            })
+            .catch(denied);
+          if (nftPermClick) document.removeEventListener('click', nftPermClick, true);
+          nftPermClick = undefined;
+        };
+        document.addEventListener('click', nftPermClick, true);
+      }
+
+      // Production NFT path: GPS-anchored Norosi placement (world-tracked, in the
+      // sky). Dynamic import keeps the placement chunk (and `three`) out of the
+      // initial /ar bundle; it only ever loads once the engine boots.
+      const placementSkyLayer = scene.querySelector('[xrlayerscene]');
+      if (placementSkyLayer) {
+        import('./norosiPlacement')
+          .then(({ attachNorosiPlacement }) => {
+            if (cancelled || !sceneRef.current) return;
+            const placement = attachNorosiPlacement(scene, placementSkyLayer);
+            placementCleanup = placement.cleanup;
+            placementSetNftsRef.current = placement.setNFTs;
+            setNftBridgeReady(true);
+          })
+          .catch((e: unknown) => {
+            logger.error('ARView8', 'norosi placement load failed', {
+              msg: (e as Error)?.message,
+            });
+          });
+      }
+
+      // Capture the engine's WebGL canvas for the context-loss hook. A-Frame
+      // populates `sceneEl.canvas` when rendering starts (`renderstart`); a parked
+      // scene already has it.
+      if (scene.canvas) {
+        setEngineCanvas(scene.canvas);
+      } else {
+        scene.addEventListener(
+          'renderstart',
+          () => {
+            if (!cancelled && scene.canvas) setEngineCanvas(scene.canvas);
+          },
+          { once: true },
+        );
+      }
+      // Gate-3 GPS debug aid (opt-in). Additive world markers + HUD; no effect on
+      // the default path.
+      if (GPS_DEBUG) {
+        try {
+          gpsCleanup = attachGpsDebug(scene);
+        } catch (e) {
+          logger.error('ARView8', 'gps debug attach failed', { msg: (e as Error)?.message });
+        }
+      }
+    }
+
+    // First visit in this document: build the scene and let its `xrconfig`
+    // component start the engine on connect.
+    function createScene(): ASceneEl {
+      const scene = document.createElement('a-scene') as ASceneEl;
       // Loading screen colours + spinner via xrextras' own documented schema
       // (the sanctioned API — no CSS fight where one exists): NOROSI dark token
       // for both phases and the dashed-ring brand spinner (the <a-assets> img
@@ -324,15 +566,19 @@ export default function ARView8() {
         `loadBackgroundColor: #0a0a0a; cameraBackgroundColor: #0a0a0a; loadImage: #norosiLoadSpinner`,
       );
       scene.setAttribute('xrextras-runtime-error', '');
-      // Desktop/unsupported-device landing screen, branded via the component's
-      // own documented schema (backgroundColor/textColor/font are applied as
-      // INLINE styles by the component — attributes are the only clean seam).
-      // var(--font-inter) resolves in inline styles (next/font defines it on
-      // <html>); the theme CSS hides the landing attribution logo.
-      scene.setAttribute(
-        'landing-page',
-        `backgroundColor: #0a0a0a; textColor: white; font: var(--font-inter), sans-serif`,
-      );
+      // Desktop/unsupported-device landing screen, branded and worded via the
+      // component's own documented schema (backgroundColor/textColor/font are
+      // applied as INLINE styles by the component — attributes are the only
+      // clean seam). var(--font-inter) and var(--font-ja-lead) resolve in inline
+      // styles (next/font and globals.css define them on <html>); the theme CSS
+      // hides the landing attribution logo.
+      scene.setAttribute('landing-page', landingPage);
+      // NOTE: no `xr-mode-ui` (this bundle's name for vr-mode-ui) or
+      // `device-orientation-permission-ui` here. 8frame's <a-scene> attaches
+      // neither by default (only inspector / keyboard-shortcuts / screenshot),
+      // so their English VR buttons and motion dialog never render. Setting
+      // either attribute would attach the component, and the motion one could
+      // add a second iOS permission dialog next to xr.js's own prompt.
       // NOTE: the PoC carried `sky-coaching-overlay` + an app `sky-recenter`
       // component here, copied from the official example. Vendoring research
       // later proved `sky-coaching-overlay` is NOT registered by ANY vendored
@@ -355,8 +601,8 @@ export default function ARView8() {
       // its render target clears transparent, so the REAL camera sky shows through
       // and only rendered meshes (Norosi) composite into the segmented sky pixels —
       // production-faithful to /ar. (The PoC's space-texture <a-sky> + placeholder
-      // cube + their ambient light lived here until all gates passed; the /ar8-poc
-      // static page keeps that verified scene as reference.)
+      // cube + their ambient light lived here until all gates passed; the PoC page
+      // that kept that verified scene is tagged `ar8-poc-final`.)
       scene.innerHTML = `
         <a-assets>
           <img id="norosiLoadSpinner" src="/images/ar8/load-spinner.svg" />
@@ -395,86 +641,75 @@ export default function ARView8() {
         }
       }
 
-      // Production NFT path: GPS-anchored Norosi placement (world-tracked, in the
-      // sky). Dynamic import keeps the placement chunk (and `three`) out of the
-      // initial /ar8 bundle; it only ever loads once the engine boots.
-      //
-      // Request iOS motion permission SYNCHRONOUSLY on the first tap. The placement
-      // chunk loads async, so its own listener would miss the engine's landing-page
-      // tap (Codex); register here, before the import. Page-wide grant ⇒ the
-      // placement's orientation listeners then receive events.
-      const doe = window.DeviceOrientationEvent as unknown as
-        | { requestPermission?: () => Promise<unknown> }
-        | undefined;
-      if (doe && typeof doe.requestPermission === 'function') {
-        nftPermClick = () => {
-          // Non-granted / rejected → Map fallback, faithful to /ar's
-          // `DeviceOrientationControls` (without orientation the geo-wrapper can
-          // never north-align, so every Norosi would sit at a wrong real-world
-          // bearing — a silent failure worse than leaving the route).
-          const denied = () => {
-            console.log('[VIEW_SWITCH] Orientation permission denied → fallback to MapView');
-            dispatch(setArPermissionDenied(true));
-            dispatch(setViewMode('map'));
-          };
-          doe
-            .requestPermission?.()
-            .then((result) => {
-              if (result !== 'granted') denied();
-            })
-            .catch(denied);
-          if (nftPermClick) document.removeEventListener('click', nftPermClick, true);
-          nftPermClick = undefined;
-        };
-        document.addEventListener('click', nftPermClick, true);
-      }
-      const placementSkyLayer = scene.querySelector('[xrlayerscene]');
-      if (placementSkyLayer) {
-        import('./norosiPlacement')
-          .then(({ attachNorosiPlacement }) => {
-            if (cancelled || !sceneRef.current) return;
-            const placement = attachNorosiPlacement(scene, placementSkyLayer);
-            placementCleanup = placement.cleanup;
-            placementSetNftsRef.current = placement.setNFTs;
-            setNftBridgeReady(true);
-          })
-          .catch((e: unknown) => {
-            logger.error('ARView8', 'norosi placement load failed', {
-              msg: (e as Error)?.message,
-            });
-          });
+      // The lifecycle observer must exist before `xrconfig` runs the engine on connect.
+      addLifecycleModule();
+      engine.startPending = true;
+
+      const host = document.createElement('div');
+      host.dataset.ar8Host = '';
+      host.style.cssText = 'position:fixed;inset:0;z-index:0;background:#0a0a0a';
+      document.body.prepend(host);
+      persistentScene = { host, scene };
+      return scene;
+    }
+
+    function startScene() {
+      // sceneRef guards same-mount re-entry — the immediate XR8 check, the
+      // `xrloaded` event, and the poll all funnel here; `cancelled` guards an
+      // async resolve after unmount.
+      if (cancelled || sceneRef.current) return;
+      if (pollId) clearInterval(pollId);
+      window.removeEventListener('xrloaded', onXrLoaded);
+
+      if (persistentScene) {
+        // Re-activate the parked scene: visible, fullscreen styles back, size
+        // re-read (a rotation while parked left the canvas stale), then the engine
+        // back on the SAME components (see the Navigation contract).
+        const { host, scene } = persistentScene;
+        const sceneEl = scene as ASceneEl;
+        sceneRef.current = scene;
+        wireVisit(sceneEl);
+        host.hidden = false;
+        document.documentElement.classList.add('a-fullscreen');
+        sceneEl.resize?.();
+        if (engine.detachedByEngine) {
+          // The engine tore its session down (runtime error → XR8.stop()); the
+          // binding's runConfig is gone, so there is nothing to resume or re-run.
+          logger.error('ARView8', 'engine session was torn down; needs a reload');
+          setEngineError('init');
+          setStatus('error');
+          return;
+        }
+        try {
+          if (engine.scenePaused) {
+            // Parked via scene.pause(): play → xrconfig.play → XR8.resume() →
+            // the pipeline's onResume clears the component's render gate.
+            engine.scenePaused = false;
+            sceneEl.play?.();
+          } else if (!engine.attached && !engine.startPending) {
+            // Never attached (e.g. the camera was denied last time): retry the
+            // run — the binding's stored runConfig is intact without a session.
+            engine.startPending = true;
+            scene.dispatchEvent(new CustomEvent('runxr'));
+          }
+          // else: a start is still in flight and parkRequested is now false, so
+          // it simply continues into this visit.
+        } catch (e) {
+          logger.error('ARView8', 'engine resume failed', { msg: (e as Error)?.message });
+        }
+        setStatus('ready');
+        return;
       }
 
-      // Record the node BEFORE appending so cleanup can always remove this exact
-      // element. A-Frame's <a-scene> canvas is fullscreen-fixed by default (the
-      // live camera AR view, like /ar); the global header/bottom-bar chrome floats
+      const scene = createScene();
+      // Record the node BEFORE appending so the per-visit wiring sees it and the
+      // cleanup can always find this exact element. The scene connects inside the
+      // body-level host (createScene); its canvas is fullscreen-fixed (the live
+      // camera AR view, like /ar) and the global header/bottom-bar chrome floats
       // on top via their z-index.
       sceneRef.current = scene;
-      container.appendChild(scene);
-      // Capture the engine's WebGL canvas for the context-loss hook. A-Frame
-      // populates `sceneEl.canvas` when rendering starts (`renderstart`); the
-      // immediate check covers any path where it is already set.
-      const sceneWithCanvas = scene as HTMLElement & { canvas?: HTMLCanvasElement };
-      if (sceneWithCanvas.canvas) {
-        setEngineCanvas(sceneWithCanvas.canvas);
-      } else {
-        scene.addEventListener(
-          'renderstart',
-          () => {
-            if (!cancelled && sceneWithCanvas.canvas) setEngineCanvas(sceneWithCanvas.canvas);
-          },
-          { once: true },
-        );
-      }
-      // Gate-3 GPS debug aid (opt-in). Additive world markers + HUD; no effect on
-      // the default path.
-      if (GPS_DEBUG) {
-        try {
-          gpsCleanup = attachGpsDebug(scene);
-        } catch (e) {
-          logger.error('ARView8', 'gps debug attach failed', { msg: (e as Error)?.message });
-        }
-      }
+      wireVisit(scene);
+      persistentScene!.host.appendChild(scene);
       if (!cancelled) setStatus('ready');
     }
 
@@ -501,7 +736,7 @@ export default function ARView8() {
               // failure, NOT a camera fault (camera/permission errors surface via
               // the engine's own xrextras-runtime-error overlay once a scene exists).
               logger.error('ARView8', 'engine init timeout', { ms: ENGINE_TIMEOUT_MS });
-              setErrorMsg(ERROR_INIT);
+              setEngineError('init');
               setStatus('error');
             }
           }
@@ -510,7 +745,7 @@ export default function ARView8() {
       .catch((e: unknown) => {
         if (cancelled) return;
         logger.error('ARView8', 'engine script load failed', { msg: (e as Error)?.message });
-        setErrorMsg(ERROR_ASSETS);
+        setEngineError('assets');
         setStatus('error');
       });
 
@@ -518,16 +753,12 @@ export default function ARView8() {
       cancelled = true;
       if (pollId) clearInterval(pollId);
       window.removeEventListener('xrloaded', onXrLoaded);
-      // Remove the EXACT scene node we appended, then STOP the engine so the
-      // camera MediaStream + render loop are released. This cleanup runs on BOTH a
-      // hard-nav reload AND an in-app soft navigation away from /ar8, where the
-      // engine would otherwise keep the camera on (Codex P1). The engine module +
-      // injected scripts stay resident; a remount restarts via the new scene.
       // Disconnect the CSS-neutralizer observer only — the scrub stays applied
       // (the vendor <style> is document-global and outlives this route), and
       // scripts still mid-download scrub themselves in their load handlers.
       cssNeutralizerCleanup();
       engineThemeCleanup();
+      // This visit's wiring goes; the scene and the engine stay for the next one.
       gpsCleanup?.();
       gpsCleanup = undefined;
       placementCleanup?.();
@@ -535,26 +766,59 @@ export default function ARView8() {
       placementSetNftsRef.current = null;
       if (nftPermClick) document.removeEventListener('click', nftPermClick, true);
       nftPermClick = undefined;
-      sceneRef.current?.remove();
+      const scene = sceneRef.current as ASceneEl | null;
+      if (scene && onCameraStatus) scene.removeEventListener('camerastatuschange', onCameraStatus);
+      onCameraStatus = undefined;
       sceneRef.current = null;
-      // Detach the context-loss hook from the removed canvas (its effect
-      // cleanup removes the listeners when the element goes null).
       setEngineCanvas(null);
+      // PARK the scene (see the Navigation contract): pause the engine so the
+      // camera MediaStream tracks are stopped on EVERY exit — the toggle, the Bar
+      // links and browser Back alike (Codex P1) — hide the host, and drop the
+      // fullscreen class 8frame adds on connect and never removes (left behind,
+      // it pins <html> to `position: fixed; overflow: hidden` and the scrollable
+      // routes stop scrolling). Re-added on the next visit. NEVER `XR8.stop()`
+      // here: it would null the binding's runConfig and strand its render gate.
+      engine.parkRequested = true;
+      // The placement cleanup above disposed this visit's Norosi materials, and
+      // three.js deletes their GL programs while one may still be the context's
+      // CURRENT_PROGRAM. The engine's layers module saves and restores that
+      // binding around its own work (`useProgram(previous)`), so a deleted
+      // program bound here surfaces as "INVALID_VALUE: useProgram: attempt to use
+      // a deleted object" on the next status change / frame (seen on iPhone).
+      // Reset three.js' state cache — it unbinds the program (`useProgram(null)`)
+      // and rebinds everything on the next draw.
       try {
-        (window.XR8 as { stop?: () => void } | undefined)?.stop?.();
+        scene?.renderer?.resetState?.();
+      } catch {
+        // No renderer yet (unmount during boot) — nothing bound to reset.
+      }
+      try {
+        // Only an attached, un-paused session can be parked now; a start still in
+        // flight is parked by the lifecycle module right after it attaches, and a
+        // failed / torn-down one has nothing to pause.
+        if (scene && engine.attached && !engine.scenePaused) parkScene(scene);
       } catch {
         // Engine may not have finished booting (e.g. unmount during load) —
-        // nothing to stop.
+        // nothing to pause.
       }
+      if (persistentScene) persistentScene.host.hidden = true;
+      // Hide xrextras' body-level overlays (loading / error / prompt) while parked.
+      document.documentElement.classList.add('ar8-parked');
+      document.documentElement.classList.remove('a-fullscreen');
     };
-  }, [dispatch]);
+  }, [dispatch, landingPage]);
 
   return (
     // In-flow `relative h-full w-full` (NOT `absolute inset-0`) so the placeholder
     // honours the parent <main>'s getLayoutPadding() and stays clear of the z-40/z-50
-    // chrome (Codex review on PR #254). The live a-scene canvas is fullscreen-fixed
-    // (appended above); these overlays are relative to THIS box.
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#0a0a0a]">
+    // chrome (Codex review on PR #254). The live a-scene canvas is fullscreen-fixed in
+    // its body-level host BEHIND this route's <main> (see the Navigation contract), so
+    // this box is transparent while the scene shows and dark only around the
+    // placeholder / loading / error copy.
+    <div
+      ref={containerRef}
+      className={`relative h-full w-full overflow-hidden${status === 'ready' ? '' : ' bg-[#0a0a0a]'}`}
+    >
       {status === 'placeholder' && (
         <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
           <div className="max-w-md space-y-2">
@@ -569,12 +833,12 @@ export default function ARView8() {
       )}
       {status === 'loading' && (
         <div className="absolute inset-0 flex items-center justify-center">
-          <p className="text-xs text-white/70">Starting 8th Wall engine…</p>
+          <p className="text-xs text-white/70">{t('engine.loading')}</p>
         </div>
       )}
       {status === 'error' && (
         <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
-          <p className="max-w-md text-xs text-white/70">{errorMsg || ERROR_INIT}</p>
+          <p className="max-w-md text-xs text-white/70">{t(`engine.error.${engineError}`)}</p>
         </div>
       )}
       {ENGINE_8THWALL && nftBridgeReady && <Ar8NftBridge onNfts={handleNfts} />}

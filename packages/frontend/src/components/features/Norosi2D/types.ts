@@ -128,13 +128,6 @@ export interface Norosi2DProps {
    */
   groupParentWaveCounts?: number[];
   /**
-   * Whether to run the Paper.js animation loop. When false, the waves are built once
-   * and never animated (a single static frame). Experiment #169 uses `animate={false}`
-   * for the static (condition B) detail graphic.
-   * @default true
-   */
-  animate?: boolean;
-  /**
    * Disables scroll-based view positioning and body height modification.
    * Use this when rendering inside modals or dialogs where scroll sync is not needed.
    * @default false

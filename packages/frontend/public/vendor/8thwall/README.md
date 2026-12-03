@@ -6,11 +6,11 @@ Gate 0 RESOLVED → GO (2026-06-26). Chosen path: **self-host
 [`../../ar8/README.md`](../../../ar8/README.md) for the full Gate 0 results and
 license conditions.
 
-This file is the **runbook + layout**. The actual engine artifacts (git-lfs) and
-the device-verified self-hosted PoC page (`public/ar8-poc/index.html`) are
+This file is the **runbook + layout**. The engine artifacts (git-lfs) were
 committed in the **stacked artifact PR** (feat/ar8-engine-vendor-poc / #256),
-where the on-device Gate 1 + no-phone-home evidence is recorded. In this prep
-branch the directory holds only this README + `.gitattributes`.
+where the on-device Gate 1 + no-phone-home evidence is recorded. The self-hosted
+PoC page from that PR (`public/ar8-poc/`) was removed in 2026-10 (tag
+`ar8-poc-final`).
 
 ## Layout (one subdir per lib — the official self-host pattern)
 
@@ -114,7 +114,7 @@ In `src/components/features/ar8/ARView8.tsx`, inject the scripts in order
 `8frame → xrextras → landing-page → xr.js`, then **wait for the engine's
 `xrloaded` event (window.XR8 ready) BEFORE creating the `<a-scene>`** (with a
 `window.XR8` polling safety-net). This is delivery-speed independent and is the
-fix validated in `public/ar8-poc/index.html`; the official example puts the scene
+fix validated on the self-hosted PoC page (tag `ar8-poc-final`); the official example puts the scene
 in the initial DOM and relies on a fast CDN, otherwise throwing
 `Can't find variable: XR8` when self-hosted. Put the validated PoC's **full
 component set** on the scene (otherwise the `landing-page` tap-to-start, loading,
@@ -127,6 +127,7 @@ the SAME flag the Phase-7 ViewToggle uses to route to `/ar8` (see the
 "Feature flag & rollback" section in `../../ar8/README.md`). Do **not** introduce
 a second engine flag: one flag both routes to `/ar8` and boots the engine;
 default/`onnx` → `/ar8` renders the placeholder (CI smoke stays green). COEP is
-**not** required; add `connect-src 'blob:'` to `CSP_HEADER_VALUE_AR8` only if the
-Report-Only console flags it. Then run the on-device **Gate 1** (camera + sky
+**not** required; add `connect-src 'blob:'` to the global policy in
+`src/lib/security/cspPolicy.ts` only if the Report-Only console flags it (since
+Issue #386 there is no route-scoped AR policy). Then run the on-device **Gate 1** (camera + sky
 detect on iPhone Safari).

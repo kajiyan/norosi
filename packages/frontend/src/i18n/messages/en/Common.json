@@ -1,0 +1,34 @@
+{
+  "close": "Close",
+  "copy": "Copy",
+  "copied": "Copied",
+  "share": "Share",
+  "polygonscan": "Polygonscan",
+  "linkCopied": "Link copied",
+  "linkCopyFailed": "Couldn't copy the link",
+  "loading": "Loading...",
+  "loadingContent": "Loading content",
+  "weather": {
+    "0": "Clear Sky",
+    "1": "Mainly Clear",
+    "2": "Partly Cloudy",
+    "3": "Overcast",
+    "4": "Drizzle",
+    "5": "Slight Rain",
+    "6": "Moderate Rain",
+    "7": "Freezing Rain",
+    "8": "Heavy Rain",
+    "9": "Thunderstorm",
+    "10": "Heavy Thunderstorm",
+    "11": "Snow",
+    "12": "Fog"
+  },
+  "time": {
+    "justNow": "just now",
+    "minutesAgo": "{count, plural, one {# minute ago} other {# minutes ago}}",
+    "hoursAgo": "{count, plural, one {# hour ago} other {# hours ago}}",
+    "daysAgo": "{count, plural, one {# day ago} other {# days ago}}",
+    "monthsAgo": "{count, plural, one {# month ago} other {# months ago}}",
+    "yearsAgo": "{count, plural, one {# year ago} other {# years ago}}"
+  }
+}

@@ -261,12 +261,6 @@ const ItemDetailReferredByComponent: React.FC<ItemDetailReferredByProps> = ({
     [],
   );
 
-  // Calculate max slots from all generations (show all tokens like History page)
-  const maxSlots = useMemo(() => {
-    if (generations.length === 0) return 0;
-    return Math.max(...generations.map((gen) => gen.length), 1);
-  }, [generations]);
-
   // Track previous active token IDs to prevent unnecessary parent updates
   const prevActiveTokenIdsRef = useRef<string>('');
 
@@ -375,7 +369,6 @@ const ItemDetailReferredByComponent: React.FC<ItemDetailReferredByProps> = ({
             key={`generation-${generation}`}
             tokens={tokens ?? []}
             generation={generation}
-            maxSlots={maxSlots}
             chain={chain}
             address={address}
             onActiveTokenChange={handleActiveTokenChange}

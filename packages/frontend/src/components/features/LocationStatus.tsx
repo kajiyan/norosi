@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback } from 'react';
+import { useTranslations } from 'next-intl';
 import { useSelector } from 'react-redux';
 import { AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { useAppDispatch } from '@/lib/hooks';
@@ -37,15 +38,6 @@ import { detectLocationPlatform, getPermissionRecoverySteps } from '@/utils/loca
  *   first, then platform-specific settings paths if no prompt appears.
  */
 
-const STATUS_COPY: Record<Exclude<LocationUiStatus, 'ready'>, string> = {
-  requesting: 'Getting current location...',
-  'permission-denied': 'Location access is blocked for this site.',
-  'permission-retryable': "Location access wasn't granted.",
-  'permission-ambiguous': "Location access wasn't granted.",
-  'timeout-unavailable': "Couldn't get your location.",
-  unsupported: "Your browser doesn't support location.",
-};
-
 const RETRYABLE: ReadonlySet<LocationUiStatus> = new Set([
   'permission-denied',
   'permission-retryable',
@@ -66,12 +58,25 @@ interface LocationStatusProps {
   /** id referenced by the submit button's aria-describedby */
   id?: string;
   className?: string;
+  /**
+   * Only the screen-reader announcement (status + recovery guidance; no overlay, no
+   * Retry), for a dialog whose overlay sits where a live region can't speak for it.
+   */
+  announceOnly?: boolean;
+  /**
+   * The overlay is the live region (default). False when an `announceOnly` copy
+   * speaks for it, so there is one live region, not two.
+   */
+  live?: boolean;
 }
 
 export function LocationStatus({
   id = 'mint-location-status',
   className = '',
+  announceOnly = false,
+  live = true,
 }: LocationStatusProps) {
+  const t = useTranslations('Map.location');
   const dispatch = useAppDispatch();
   const status = useSelector(selectLocationUiStatus);
 
@@ -83,6 +88,49 @@ export function LocationStatus({
   const isError = !ready && status !== 'requesting';
   const Icon = status === 'requesting' ? LoaderCircle : AlertCircle;
 
+  // Recovery guidance under the status line (also read by an announceOnly copy)
+  let help: React.ReactNode = null;
+  if (status === 'permission-denied') {
+    help = t('help.permission-denied');
+  } else if (status === 'permission-retryable') {
+    help = (
+      <>
+        {t('help.permission-retryable.prompt')}
+        <br />
+        {/* 'prompt' does not guarantee a re-prompt (quiet-UI embargo) —
+            always offer a settings fallback */}
+        {t('help.permission-retryable.settings')}
+      </>
+    );
+  } else if (status === 'permission-ambiguous') {
+    help = (
+      <>
+        {t('help.permission-ambiguous')}
+        {getPermissionRecoverySteps(detectLocationPlatform()).map((step) => (
+          <React.Fragment key={step}>
+            <br />
+            {t(`steps.${step}`)}
+          </React.Fragment>
+        ))}
+      </>
+    );
+  }
+
+  if (announceOnly) {
+    return (
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {ready ? (
+          t('aria.ready')
+        ) : (
+          <>
+            {t(`status.${status}`)}
+            {help && <> {help}</>}
+          </>
+        )}
+      </div>
+    );
+  }
+
   // ONE persistent live-region node across every state (WCAG ARIA22): its id,
   // role and aria-live never change and React keeps the same DOM node, so a
   // screen reader treats each transition as a CONTENT UPDATE, not a region
@@ -92,14 +140,15 @@ export function LocationStatus({
   // - ready → sr-only "Current location ready" so success is announced, the
   //   submit button's aria-describedby still resolves, and the revealed paper
   //   is the visual confirmation.
+  // With live={false} an announceOnly copy elsewhere is that one region instead.
   return (
     <div
       id={id}
       data-testid="location-status"
       data-ready={ready ? 'true' : 'false'}
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
+      role={live ? 'status' : undefined}
+      aria-live={live ? 'polite' : undefined}
+      aria-atomic={live ? 'true' : undefined}
       style={ready ? undefined : HATCH_STYLE}
       className={
         ready
@@ -108,7 +157,7 @@ export function LocationStatus({
       }
     >
       {ready ? (
-        'Current location ready'
+        t('aria.ready')
       ) : (
         // Status chip echoes the Genkouyoushi frame language — a 2px outer +
         // 1px inner stone border with a gap (no drop shadow), on solid white so
@@ -125,38 +174,10 @@ export function LocationStatus({
                 aria-hidden="true"
                 className={`mt-px shrink-0 ${status === 'requesting' ? 'animate-spin' : ''}`}
               />
-              {STATUS_COPY[status]}
+              {t(`status.${status}`)}
             </span>
 
-            {status === 'permission-denied' && (
-              <span className="text-gray-500">
-                Enable location for this site in your browser&apos;s site settings (the icon next to
-                the address bar), then tap Retry.
-              </span>
-            )}
-
-            {status === 'permission-retryable' && (
-              <span className="text-gray-500">
-                Tap Retry, then choose Allow if the prompt appears.
-                <br />
-                {/* 'prompt' does not guarantee a re-prompt (quiet-UI embargo) —
-                  always offer a settings fallback */}
-                If no prompt appears, enable location for this site in your browser&apos;s site
-                settings.
-              </span>
-            )}
-
-            {status === 'permission-ambiguous' && (
-              <span className="text-gray-500">
-                Tap Retry and choose Allow. If no prompt appears, check:
-                {getPermissionRecoverySteps(detectLocationPlatform()).map((step) => (
-                  <React.Fragment key={step}>
-                    <br />
-                    {step}
-                  </React.Fragment>
-                ))}
-              </span>
-            )}
+            {help && <span className="text-gray-500">{help}</span>}
 
             {RETRYABLE.has(status) && (
               <button
@@ -168,7 +189,7 @@ export function LocationStatus({
                 className="mt-0.5 inline-flex min-h-[44px] min-w-[44px] items-center gap-1 self-start px-2 -mx-2 -mb-2 text-xs text-gray-700 underline underline-offset-2 hover:text-gray-900"
               >
                 <RefreshCw size={12} aria-hidden="true" className="shrink-0" />
-                Retry
+                {t('retry')}
               </button>
             )}
           </div>

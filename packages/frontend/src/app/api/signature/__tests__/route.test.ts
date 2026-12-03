@@ -40,6 +40,7 @@ import {
   mockEnv,
   readJson,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 const mockStoreCheck = jest.fn();
 const mockEmitSharedStoreFailure = jest.fn();
@@ -57,8 +58,14 @@ const mockGetWeatherWithFallback = jest.fn() as jest.MockedFunction<
   WeatherService['getWeatherWithFallback']
 >;
 const mockGetElevationWithFallback = jest.fn();
+// How long each service's Open-Meteo breaker stays open (0 = closed).
+const mockWeatherBreakerOpenForMs = jest.fn();
+// How long a weather lookup for the request's point would fail at once (open breaker, no fresh answer).
+const mockWeatherUnavailableForMs = jest.fn();
+const mockElevationBreakerOpenForMs = jest.fn();
 // Issue #153 Phase 4: signature observability emitters.
 const mockEmitWarmKeyMismatch403 = jest.fn();
+const mockEmitLookupUnavailable503 = jest.fn();
 const mockEmitSignerVerifyOk = jest.fn();
 const mockEmitSignatureReject = jest.fn();
 const mockEmitRateLimitBlocked = jest.fn();
@@ -94,6 +101,7 @@ jest.mock('@/lib/observability/emfMetrics', () => ({
 
 jest.mock('@/lib/observability/signatureMetrics', () => ({
   emitWarmKeyMismatch403: (...args: unknown[]) => mockEmitWarmKeyMismatch403(...args),
+  emitLookupUnavailable503: (...args: unknown[]) => mockEmitLookupUnavailable503(...args),
   emitSignerVerifyOk: (...args: unknown[]) => mockEmitSignerVerifyOk(...args),
   emitSignatureReject: (...args: unknown[]) => mockEmitSignatureReject(...args),
 }));
@@ -130,12 +138,15 @@ jest.mock('viem/accounts', () => ({
 jest.mock('@/lib/weather/WeatherService', () => ({
   WeatherService: jest.fn().mockImplementation(() => ({
     getWeatherWithFallback: mockGetWeatherWithFallback,
+    breakerOpenForMs: mockWeatherBreakerOpenForMs,
+    unavailableForMs: mockWeatherUnavailableForMs,
   })),
 }));
 
 jest.mock('@/lib/elevation/ElevationService', () => ({
   ElevationService: jest.fn().mockImplementation(() => ({
     getElevationWithFallback: mockGetElevationWithFallback,
+    breakerOpenForMs: mockElevationBreakerOpenForMs,
   })),
 }));
 
@@ -158,6 +169,10 @@ const VALID_BODY = {
   text: 'hello world',
 };
 
+// A ref token minted at VALID_BODY's own coordinates (encodeTokenId), so chain
+// mints clear the relay distance cap; '1' would decode to (0°, 0.000001°).
+const NEAR_REF_ID = '356789000139765400';
+
 let restoreFns: Array<() => void> = [];
 
 beforeEach(() => {
@@ -168,6 +183,7 @@ beforeEach(() => {
   mockStoreCheck.mockReset();
   mockEmitSharedStoreFailure.mockReset();
   mockEmitWarmKeyMismatch403.mockReset();
+  mockEmitLookupUnavailable503.mockReset();
   mockEmitSignerVerifyOk.mockReset();
   mockEmitSignatureReject.mockReset();
   mockEmitRateLimitBlocked.mockReset();
@@ -192,6 +208,9 @@ beforeEach(() => {
   mockVerifyJWT.mockResolvedValue({ valid: true, address: AUTH_ADDRESS });
   mockGetWeatherWithFallback.mockResolvedValue({ weather: 1, source: 'api' });
   mockGetElevationWithFallback.mockResolvedValue({ elevation: 10, source: 'gsi' });
+  mockWeatherBreakerOpenForMs.mockReset().mockReturnValue(0);
+  mockWeatherUnavailableForMs.mockReset().mockResolvedValue(0);
+  mockElevationBreakerOpenForMs.mockReset().mockReturnValue(0);
 
   // Silence noisy console.error/console.warn from the route's catch branches
   // and rate-limit / service fallbacks.
@@ -236,6 +255,9 @@ describe('POST /api/signature', () => {
 
     expect(res.status).toBe(200);
     expect(res.headers.get('Cache-Control')).toBe('no-store');
+    // PR1B-2b: header mirrors the body requestId (one UUID per request) so the
+    // client can recover a searchable incident ID from an unreadable body.
+    expect(res.headers.get('X-Request-Id')).toBe(body.requestId);
     expect(body.signature).toBe(VALID_SIGNATURE);
     expect(body.deadline).toBe(String(Math.floor(fixedNowMs / 1000) + 300));
     expect(body.nonce).toBe('0');
@@ -249,32 +271,29 @@ describe('POST /api/signature', () => {
     expect(res.headers.get('X-RateLimit-Scope')).toBe('ip');
   });
 
-  // Issue #169: condition-B static mint (server signs colorIndex 13 on staging only).
-  it('S1b: condition B on staging (STAGE=dev) signs colorIndex 13 (experiment_static)', async () => {
+  it('S1b: both tiers exhausted together → X-RateLimit-Scope both; weather colorIndex signed as-is', async () => {
     mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
     primeBasicMintRpc();
-    restoreFns.push(mockEnv({ STAGE: 'dev' })); // open the override gate
-    mockGetWeatherWithFallback.mockResolvedValue({ weather: 7, source: 'api' }); // would-be dynamic
+    mockGetWeatherWithFallback.mockResolvedValue({ weather: 7, source: 'api' });
 
-    const res = await POST(buildSigRequest({ ...VALID_BODY, experimentCondition: 'B' }));
+    const res = await POST(buildSigRequest(VALID_BODY));
     const body = await readJson(res);
 
     expect(res.status).toBe(200);
-    expect(body.computedColorIndex).toBe(13);
-    expect(body.colorIndexSource).toBe('experiment_static');
+    expect(body.computedColorIndex).toBe(7);
+    expect(body.colorIndexSource).toBe('api');
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('0');
     expect(res.headers.get('X-RateLimit-Scope')).toBe('both');
   });
 
-  it('S1c: condition B on production (STAGE=production) does NOT override — weather colorIndex', async () => {
+  it('S1c: wallet is the effective tier → X-RateLimit-Scope wallet', async () => {
     mockStoreCheck
       .mockResolvedValueOnce({ allowed: true, remaining: 4 })
       .mockResolvedValueOnce({ allowed: true, remaining: 0 }); // wallet is the effective tier
     primeBasicMintRpc();
-    restoreFns.push(mockEnv({ STAGE: 'production' })); // gate closed (fail-closed)
     mockGetWeatherWithFallback.mockResolvedValue({ weather: 7, source: 'api' });
 
-    const res = await POST(buildSigRequest({ ...VALID_BODY, experimentCondition: 'B' }));
+    const res = await POST(buildSigRequest(VALID_BODY));
     const body = await readJson(res);
 
     expect(res.status).toBe(200);
@@ -293,7 +312,7 @@ describe('POST /api/signature', () => {
     // deliberate injection casts; production/mock types stay intact.
     mockGetWeatherWithFallback.mockResolvedValue({
       weather: 61 as unknown as MintColorIndex,
-      source: 'cache',
+      source: 'api',
     });
 
     const res = await POST(buildSigRequest());
@@ -312,17 +331,17 @@ describe('POST /api/signature', () => {
     expect(jest.mocked(console.error).mock.calls).toEqual([
       [
         '[signature] colorIndex out of range; coerced to safe residual',
-        { requestId: body.requestId, source: 'cache' },
+        { requestId: body.requestId, source: 'api' },
       ],
     ]);
   });
 
-  it.each<MintColorIndex>([0, 12, 13])(
-    'S1e: in-range weather colorIndex %i passes through (signed === response, seasonal 13 not coerced)',
+  it.each<MintColorIndex>([0, 12])(
+    'S1e: in-range weather colorIndex %i passes through (signed === response)',
     async (weather) => {
       mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
       primeBasicMintRpc();
-      mockGetWeatherWithFallback.mockResolvedValue({ weather, source: 'seasonal_default' });
+      mockGetWeatherWithFallback.mockResolvedValue({ weather, source: 'api' });
 
       const res = await POST(buildSigRequest());
       const body = await readJson(res);
@@ -332,10 +351,264 @@ describe('POST /api/signature', () => {
       expect(body.computedColorIndex).toBe(weather);
       const arg = mockSignTypedData.mock.calls[0][0] as { message: { colorIndex: bigint } };
       expect(arg.message.colorIndex).toBe(BigInt(weather));
-      // In-range value (incl. seasonal 13) → no coercion and no other error on the happy path.
+      // In-range value → no coercion and no other error on the happy path.
       expect(jest.mocked(console.error)).not.toHaveBeenCalled();
+      expect(mockEmitLookupUnavailable503).not.toHaveBeenCalled();
     },
   );
+
+  // A stand-in would stay on the token for good, at coordinates that cannot be minted twice:
+  // the mint is refused before any gas is spent, and the client offers the retry.
+  it.each([
+    ['the weather could not be fetched', { weather: 13, source: 'seasonal_default' }, false],
+    ['the elevation could not be fetched', undefined, true],
+  ] as const)(
+    'S1m: nothing is signed when %s (503, retry in 30 s)',
+    async (_label, weather, noElevation) => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      primeBasicMintRpc();
+      if (weather) mockGetWeatherWithFallback.mockResolvedValue(weather);
+      if (noElevation) mockGetElevationWithFallback.mockResolvedValue(null);
+
+      const res = await POST(buildSigRequest());
+      const body = await readJson(res);
+
+      expect(res.status).toBe(503);
+      expect(body.error).toBe('SERVICE_UNAVAILABLE');
+      expect(res.headers.get('Retry-After')).toBe('30');
+      expect(mockEmitLookupUnavailable503).toHaveBeenCalledWith({ requestId: body.requestId });
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+      // Closed fields only: no coordinates, no wallet.
+      expect(jest.mocked(console.error).mock.calls).toEqual([
+        [
+          '[signature] Weather or elevation unavailable; not signing',
+          {
+            requestId: body.requestId,
+            weatherSource: weather?.source ?? 'api',
+            elevationSource: noElevation ? 'unavailable' : 'gsi',
+          },
+        ],
+      ]);
+    },
+  );
+
+  it('S1n: while the weather breaker is open, nothing is looked up or signed; the wait is what is left of it', async () => {
+    mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+    primeBasicMintRpc();
+    mockWeatherUnavailableForMs.mockResolvedValue(42_300);
+
+    const res = await POST(buildSigRequest());
+    const body = await readJson(res);
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('43');
+    expect(mockEmitLookupUnavailable503).toHaveBeenCalledWith({ requestId: body.requestId });
+    // Asked for this request's point: a fresh answer for its cell would have let it through.
+    expect(mockWeatherUnavailableForMs).toHaveBeenCalledWith(
+      VALID_BODY.latitude,
+      VALID_BODY.longitude,
+    );
+    // The weather would have answered 13 at once; the elevation lookup is not waited for.
+    expect(mockGetWeatherWithFallback).not.toHaveBeenCalled();
+    expect(mockGetElevationWithFallback).not.toHaveBeenCalled();
+    expect(mockSignTypedData).not.toHaveBeenCalled();
+    expect(jest.mocked(console.error).mock.calls).toEqual([
+      [
+        '[signature] Weather unavailable (breaker open); not signing',
+        { requestId: body.requestId },
+      ],
+    ]);
+  });
+
+  it.each([
+    ['weather', 'the weather breaker', 60_000, 0, '60'],
+    ['elevation', 'the elevation breaker', 0, 45_000, '45'],
+    ['weather', 'only the elevation breaker (not this failure)', 0, 45_000, '30'],
+  ] as const)(
+    'S1o: a %s failure waits out %s: Retry-After %s',
+    async (failing, _label, weatherOpenMs, elevationOpenMs, retryAfter) => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      primeBasicMintRpc();
+      if (failing === 'weather') {
+        mockGetWeatherWithFallback.mockResolvedValue({ weather: 13, source: 'seasonal_default' });
+      } else {
+        mockGetElevationWithFallback.mockResolvedValue(null);
+      }
+      // Closed when the request starts (the pre-check passes); this lookup's failure may be what
+      // opened it.
+      mockWeatherBreakerOpenForMs.mockReturnValue(weatherOpenMs);
+      mockElevationBreakerOpenForMs.mockReturnValue(elevationOpenMs);
+
+      const res = await POST(buildSigRequest());
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe(retryAfter);
+      expect(mockEmitLookupUnavailable503).toHaveBeenCalledTimes(1);
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+    },
+  );
+
+  // The route gives its lookups 13 s from the start of the request. A lookup the budget cuts
+  // short answers with a stand-in (no elevation, weather 13), which is never signed (S1m).
+  describe('the time budget', () => {
+    const BUDGET_MS = 13_000;
+    /** The first step (the rate-limit store) answers only after `ms`. */
+    const slowFirstStep = (ms: number) =>
+      mockStoreCheck
+        .mockImplementationOnce(
+          () => new Promise((resolve) => setTimeout(() => resolve(ALLOWED_STORE), ms)),
+        )
+        .mockResolvedValueOnce(ALLOWED_STORE);
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      primeBasicMintRpc();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('S1f: when the steps before left under 3 s, nothing is looked up or signed (503, retry soon)', async () => {
+      slowFirstStep(11_000); // 2 s of the budget are left
+
+      const pending = POST(buildSigRequest());
+      await jest.advanceTimersByTimeAsync(11_000);
+      const res = await pending;
+      const body = await readJson(res);
+
+      expect(res.status).toBe(503);
+      expect(body.error).toBe('SERVICE_UNAVAILABLE');
+      // The slowness was ours: the client may retry in seconds, not the default minute.
+      expect(res.headers.get('Retry-After')).toBe('5');
+      expect(mockEmitLookupUnavailable503).not.toHaveBeenCalled(); // our slowness, not an outage
+      // The services were not asked, so their breakers cannot count this against them.
+      expect(mockGetElevationWithFallback).not.toHaveBeenCalled();
+      expect(mockGetWeatherWithFallback).not.toHaveBeenCalled();
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+      expect(jest.mocked(console.error).mock.calls).toEqual([
+        ['[signature] Time budget exceeded before the lookups', { requestId: body.requestId }],
+      ]);
+    });
+
+    it('S1g: a request that needed 9 s before the lookups still gets them (the budget is not 10 s)', async () => {
+      slowFirstStep(9_000); // 4 s left: under the old 10 s budget this request had 1 s
+
+      const pending = POST(buildSigRequest());
+      await jest.advanceTimersByTimeAsync(9_000);
+      const res = await pending;
+      const body = await readJson(res);
+
+      expect(res.status).toBe(200);
+      expect(mockGetElevationWithFallback).toHaveBeenCalledTimes(1);
+      expect(mockGetWeatherWithFallback).toHaveBeenCalledTimes(1);
+      expect(body.computedColorIndex).toBe(1); // what Open-Meteo answered, not a stand-in
+    });
+
+    it('S1h: elevation and weather are looked up together, each with the whole remaining budget', async () => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      let answerElevation!: (v: { elevation: number; source: string }) => void;
+      mockGetElevationWithFallback.mockImplementation(
+        () => new Promise((resolve) => (answerElevation = resolve)),
+      );
+
+      const pending = POST(buildSigRequest());
+      await jest.advanceTimersByTimeAsync(0);
+      // The weather lookup has started although elevation has not answered yet: one after
+      // the other, a slow elevation service used to leave the weather lookup no time at all.
+      expect(mockGetElevationWithFallback).toHaveBeenCalledTimes(1);
+      expect(mockGetWeatherWithFallback).toHaveBeenCalledTimes(1);
+
+      answerElevation({ elevation: 10, source: 'gsi' });
+      const res = await pending;
+      expect(res.status).toBe(200);
+    });
+
+    it('S1i: a service that has not answered when the budget ends had its chance — the mint is refused, not signed with its stand-in', async () => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      // What the real WeatherService returns when its lookup is ended by the caller's signal
+      // with nothing cached. It had the whole budget: this is "the weather could not be fetched".
+      mockGetWeatherWithFallback.mockImplementation(async (_lat, _lon, signal) => {
+        await new Promise<void>((resolve) =>
+          signal!.addEventListener('abort', () => resolve(), { once: true }),
+        );
+        return { weather: 13, source: 'seasonal_default' };
+      });
+
+      const pending = POST(buildSigRequest());
+      await jest.advanceTimersByTimeAsync(BUDGET_MS - 1);
+      expect(mockSignTypedData).not.toHaveBeenCalled(); // still waiting for the weather
+      await jest.advanceTimersByTimeAsync(1);
+      const res = await pending;
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('30');
+      expect(mockEmitLookupUnavailable503).toHaveBeenCalledTimes(1);
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+    });
+
+    it('S1j: both contract reads keep one retry of their own (tries of 2 s)', async () => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      const res = await POST(buildSigRequest());
+
+      expect(res.status).toBe(200);
+      // authorizedSigner() before the lookups and nonces() after them. One retry absorbs a
+      // single failed call; viem's default is four tries of 10 s.
+      expect(mockHttp.mock.calls.map((call) => call[1])).toEqual([
+        { timeout: 2_000, retryCount: 1 },
+        { timeout: 2_000, retryCount: 1 },
+      ]);
+    });
+
+    // The transport's options do not bound a read (viem waits out a Retry-After header before
+    // its retry, without a limit). The route's own deadline does, whatever the read is doing.
+    it('S1k: a signer read that does not come back is given up on after 4 s (503), and its late failure is harmless', async () => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      mockReadContract.mockReset();
+      // …and when it does come back, 30 s later, it fails.
+      mockReadContract.mockImplementationOnce(
+        () => new Promise((_, reject) => setTimeout(() => reject(new Error('late 429')), 30_000)),
+      );
+
+      let settled = false;
+      const pending = POST(buildSigRequest()).finally(() => {
+        settled = true;
+      });
+      await jest.advanceTimersByTimeAsync(3_999);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      const res = await pending;
+      const body = await readJson(res);
+
+      expect(res.status).toBe(503);
+      expect(body.message).toBe('Unable to verify signer authority. Please try again.');
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+      expect(jest.mocked(console.error).mock.calls).toEqual([
+        [
+          '[signature] Signer verification failed',
+          { requestId: body.requestId, errorName: 'RpcReadDeadline' },
+        ],
+      ]);
+      // The abandoned read fails after the response was sent: nothing may throw.
+      await jest.advanceTimersByTimeAsync(30_000);
+    });
+
+    it('S1l: a nonce read that does not come back is given up on after 4 s (503), nothing signed', async () => {
+      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+      mockReadContract.mockReset();
+      mockReadContract
+        .mockResolvedValueOnce(SIGNER_ADDRESS) // authorizedSigner()
+        .mockImplementationOnce(() => new Promise(() => {})); // nonces() never answers
+
+      const pending = POST(buildSigRequest());
+      await jest.advanceTimersByTimeAsync(4_000);
+      const res = await pending;
+      const body = await readJson(res);
+
+      expect(res.status).toBe(503);
+      expect(body.message).toBe('Unable to fetch nonce from blockchain. Please try again.');
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+    });
+  });
 
   it('S2: IP 429', async () => {
     mockStoreCheck.mockResolvedValueOnce(OVER_LIMIT_STORE);
@@ -383,6 +656,8 @@ describe('POST /api/signature', () => {
 
     expect(res.status).toBe(401);
     expect(res.headers.get('Cache-Control')).toBe('no-store');
+    // PR1B-2b: the 401's requestId is also mirrored into the header.
+    expect(res.headers.get('X-Request-Id')).toBe(body.requestId);
     expect(body.error).toBe('AUTHENTICATION_FAILED');
     expect(body.message).toBe('Valid authentication token required');
   });
@@ -478,6 +753,46 @@ describe('POST /api/signature', () => {
     expect(body.message).toBe('Text must be 54 characters or less');
   });
 
+  it.each([
+    ['NUL', 'a\u0000b'],
+    ['U+0008 (last before tab)', 'a\u0008b'],
+    ['vertical tab', 'a\u000bb'],
+    ['form feed', 'a\u000cb'],
+    ['U+000E (first after CR)', 'a\u000eb'],
+    ['ESC', 'a\u001bb'],
+    ['U+001F (last C0)', 'a\u001fb'],
+    ['U+FFFE', 'a\ufffeb'],
+    ['U+FFFF', 'a\uffffb'],
+    ['unpaired high surrogate', 'a\ud83db'],
+    ['unpaired low surrogate', 'a\ude00b'],
+  ])('S11b: 400 when text contains an XML-illegal character (%s)', async (_label, text) => {
+    mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
+
+    const res = await POST(buildSigRequest({ ...VALID_BODY, text }));
+    const body = await readJson(res);
+
+    expect(res.status).toBe(400);
+    expect(body.message).toBe('Text contains unsupported control characters');
+  });
+
+  it.each([
+    ['newline', 'a\nb'],
+    ['CR', 'a\rb'],
+    ['tab', 'a\tb'],
+    ['space (first after C0)', 'a b'],
+    ['emoji (a surrogate PAIR)', 'a🌅b'],
+    ['U+FFFD (last before U+FFFE)', 'a\ufffdb'],
+  ])('S11c: text with %s is signed', async (_label, text) => {
+    mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
+    primeBasicMintRpc();
+
+    const res = await POST(buildSigRequest({ ...VALID_BODY, text }));
+    const body = await readJson(res);
+
+    expect(res.status).toBe(200);
+    expect(body.signature).toBe(VALID_SIGNATURE);
+  });
+
   it('S12: 400 chain-mint when refAddresses is not an array (but refTokenIds present)', async () => {
     mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
 
@@ -528,7 +843,7 @@ describe('POST /api/signature', () => {
         // Self-contract address so the count / format / self checks (Issue
         // #210, #226) pass and the ownerOf revert is what produces the 400.
         refAddresses: [CONTRACT_ADDRESS],
-        refTokenIds: ['1'],
+        refTokenIds: [NEAR_REF_ID],
       }),
     );
     const body = await readJson(res);
@@ -580,13 +895,25 @@ describe('POST /api/signature', () => {
     // Override the beforeEach RPC_URL setup.
     restoreFns.push(mockEnv({ RPC_URL: undefined }));
     mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    const res = await POST(buildSigRequest());
-    const body = await readJson(res);
+    try {
+      const res = await POST(buildSigRequest());
+      const body = await readJson(res);
 
-    expect(res.status).toBe(503);
-    expect(body.message).toBe('RPC not configured');
-    expect(body.retryAfter).toBeUndefined();
+      expect(res.status).toBe(503);
+      expect(body.message).toBe('RPC not configured');
+      expect(body.retryAfter).toBeUndefined();
+      // PR1B-2b: this explicit 503 previously logged NOTHING, so the incident
+      // ID shown to the user did not exist anywhere in CloudWatch. The log
+      // must carry the same requestId as the response body.
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[signature] RPC not configured',
+        expect.objectContaining({ requestId: body.requestId }),
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('S20: chain-mint happy — primaryType=MintWithChain, message contains refAddresses/refTokenIds', async () => {
@@ -601,7 +928,7 @@ describe('POST /api/signature', () => {
       buildSigRequest({
         ...VALID_BODY,
         refAddresses: [CONTRACT_ADDRESS],
-        refTokenIds: ['1'],
+        refTokenIds: [NEAR_REF_ID],
       }),
     );
 
@@ -613,7 +940,7 @@ describe('POST /api/signature', () => {
     };
     expect(arg.primaryType).toBe('MintWithChain');
     expect(arg.message.refAddresses).toEqual([CONTRACT_ADDRESS]);
-    expect(arg.message.refTokenIds).toEqual([BigInt(1)]);
+    expect(arg.message.refTokenIds).toEqual([BigInt(NEAR_REF_ID)]);
 
     // Issue #210: the ref-verify transport (the FIRST http() call, before the
     // authorizedSigner and nonces clients) must disable retries so a slow ref
@@ -682,15 +1009,25 @@ describe('POST /api/signature', () => {
     expect(typeof body.requestId).toBe('string');
   });
 
-  it('S24: bucket keys are sig:ip:127.0.0.1 + sig:wallet:<authAddress>', async () => {
+  it('S24: bucket keys are the hashed sig:ip:<ip> + sig:wallet:<authAddress> buckets', async () => {
     mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
     primeBasicMintRpc();
 
     await POST(buildSigRequest());
 
     expect(mockStoreCheck).toHaveBeenCalledTimes(2);
-    expect(mockStoreCheck).toHaveBeenNthCalledWith(1, 'sig:ip:127.0.0.1', 20, 60000);
-    expect(mockStoreCheck).toHaveBeenNthCalledWith(2, `sig:wallet:${AUTH_ADDRESS}`, 5, 60000);
+    expect(mockStoreCheck).toHaveBeenNthCalledWith(
+      1,
+      rateLimitStoreKey('SIGNATURE_IP', '127.0.0.1'),
+      20,
+      60000,
+    );
+    expect(mockStoreCheck).toHaveBeenNthCalledWith(
+      2,
+      rateLimitStoreKey('SIGNATURE_WALLET', AUTH_ADDRESS),
+      5,
+      60000,
+    );
   });
 
   // ===== authorizedSigner() verification failure path (#151; shim removed in #155) =====
@@ -825,7 +1162,7 @@ describe('POST /api/signature', () => {
         buildSigRequest({
           ...VALID_BODY,
           refAddresses: ['0xA'], // malformed — too short
-          refTokenIds: ['1'],
+          refTokenIds: [NEAR_REF_ID],
         }),
       );
       const body = await readJson(res);
@@ -848,7 +1185,7 @@ describe('POST /api/signature', () => {
         buildSigRequest({
           ...VALID_BODY,
           refAddresses: [CONTRACT_ADDRESS],
-          refTokenIds: ['1'],
+          refTokenIds: [NEAR_REF_ID],
         }),
       );
       const body = await readJson(res);
@@ -871,7 +1208,7 @@ describe('POST /api/signature', () => {
         buildSigRequest({
           ...VALID_BODY,
           refAddresses: [CONTRACT_ADDRESS],
-          refTokenIds: ['1'],
+          refTokenIds: [NEAR_REF_ID],
         }),
       );
       const body = await readJson(res);
@@ -930,7 +1267,7 @@ describe('POST /api/signature', () => {
         buildSigRequest({
           ...VALID_BODY,
           refAddresses: ['0x' + 'e'.repeat(40)], // well-formed but foreign
-          refTokenIds: ['1'],
+          refTokenIds: [NEAR_REF_ID],
         }),
       );
       const body = await readJson(res);
@@ -958,7 +1295,7 @@ describe('POST /api/signature', () => {
       // client-sent bytes verbatim (no normalization).
       const UPPER_SELF = '0x' + 'B'.repeat(40);
       const res = await POST(
-        buildSigRequest({ ...VALID_BODY, refAddresses: [UPPER_SELF], refTokenIds: ['1'] }),
+        buildSigRequest({ ...VALID_BODY, refAddresses: [UPPER_SELF], refTokenIds: [NEAR_REF_ID] }),
       );
 
       expect(res.status).toBe(200);
@@ -969,7 +1306,7 @@ describe('POST /api/signature', () => {
       };
       expect(arg.primaryType).toBe('MintWithChain');
       expect(arg.message.refAddresses).toEqual([UPPER_SELF]);
-      expect(arg.message.refTokenIds).toEqual([BigInt(1)]);
+      expect(arg.message.refTokenIds).toEqual([BigInt(NEAR_REF_ID)]);
     });
 
     it('S45: 400 when refAddresses is sent without refTokenIds (previously signed a plain Mint)', async () => {
@@ -993,7 +1330,7 @@ describe('POST /api/signature', () => {
     it('S46: 400 when refTokenIds is sent without refAddresses (XOR mirror)', async () => {
       mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
 
-      const res = await POST(buildSigRequest({ ...VALID_BODY, refTokenIds: ['1'] }));
+      const res = await POST(buildSigRequest({ ...VALID_BODY, refTokenIds: [NEAR_REF_ID] }));
       const body = await readJson(res);
 
       expect(res.status).toBe(400);
@@ -1058,8 +1395,15 @@ describe('POST /api/signature', () => {
         .mockResolvedValueOnce(SIGNER_ADDRESS) // authorizedSigner()
         .mockResolvedValueOnce(BigInt(0)); // nonces()
 
+      // Minting next to (0°, 0°) keeps token 0 inside the relay distance cap.
       const res = await POST(
-        buildSigRequest({ ...VALID_BODY, refAddresses: [CONTRACT_ADDRESS], refTokenIds: ['0'] }),
+        buildSigRequest({
+          ...VALID_BODY,
+          latitude: 0.001,
+          longitude: 0.001,
+          refAddresses: [CONTRACT_ADDRESS],
+          refTokenIds: ['0'],
+        }),
       );
 
       expect(res.status).toBe(200);
@@ -1077,11 +1421,8 @@ describe('POST /api/signature', () => {
       );
     });
 
-    it('S50: maxUint256 exactly passes the format gate and reaches ownerOf', async () => {
-      mockStoreCheck.mockResolvedValueOnce(ALLOWED_STORE).mockResolvedValueOnce(ALLOWED_STORE);
-      // ownerOf reverts → the 400 must be the existence error, proving the
-      // 78-digit boundary value cleared the new format check.
-      mockReadContract.mockRejectedValueOnce(new Error('ERC721: invalid token ID'));
+    it('S50: maxUint256 exactly passes the format gate, then fails as an unmintable id', async () => {
+      mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
 
       const res = await POST(
         buildSigRequest({
@@ -1092,9 +1433,60 @@ describe('POST /api/signature', () => {
       );
       const body = await readJson(res);
 
+      // The existence error (not the format one) proves the 78-digit boundary
+      // value cleared the format check; it encodes no coordinates, so the relay
+      // distance check rejects it before any ownerOf read.
       expect(res.status).toBe(400);
       expect(body.message as string).toContain('does not exist');
-      expect(mockReadContract).toHaveBeenCalledTimes(1);
+      expect(mockReadContract).not.toHaveBeenCalled();
+    });
+  });
+
+  // Relay distance cap: the parent's mint position is encoded in its token id,
+  // and neither the contract nor (previously) this route bounded the distance.
+  describe('relay distance cap', () => {
+    it('S52: 400 chain-mint when the ref token is far away (Tokyo → Paris), no RPC, no signing', async () => {
+      mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
+      const PARIS_REF_ID = '488566000002352200'; // encodeTokenId(48.8566°, 2.3522°)
+
+      const res = await POST(
+        buildSigRequest({
+          ...VALID_BODY,
+          refAddresses: [CONTRACT_ADDRESS],
+          refTokenIds: [PARIS_REF_ID],
+        }),
+      );
+      const body = await readJson(res);
+
+      expect(res.status).toBe(400);
+      expect(body.error).toBe('VALIDATION_FAILED');
+      expect(body.message as string).toContain('too far');
+      expect(mockEmitSignatureReject).toHaveBeenCalledWith('validation', {
+        requestId: expect.any(String),
+      });
+      expect(mockReadContract).not.toHaveBeenCalled();
+      expect(mockSignTypedData).not.toHaveBeenCalled();
+    });
+
+    it('S53: 400 for a near-antipodal ref (haversine rounding once produced NaN and passed)', async () => {
+      mockStoreCheck.mockResolvedValue(ALLOWED_STORE);
+      // (-0.791919°, -40.2346°), ~20,015 km from the claimed (0.791919°, 139.7654°).
+      const ANTIPODAL_REF_ID = '300007919190040234600';
+
+      const res = await POST(
+        buildSigRequest({
+          ...VALID_BODY,
+          latitude: 0.791919,
+          longitude: 139.7654,
+          refAddresses: [CONTRACT_ADDRESS],
+          refTokenIds: [ANTIPODAL_REF_ID],
+        }),
+      );
+      const body = await readJson(res);
+
+      expect(res.status).toBe(400);
+      expect(body.message as string).toContain('too far');
+      expect(mockSignTypedData).not.toHaveBeenCalled();
     });
   });
 

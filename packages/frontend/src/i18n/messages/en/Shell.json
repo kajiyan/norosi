@@ -1,0 +1,55 @@
+{
+  "bar": {
+    "navigation": "Main navigation",
+    "tabs": "Navigation tabs",
+    "home": "Home",
+    "myCollection": "My Collection",
+    "connectWallet": "Connect wallet",
+    "light": "Light",
+    "mint": "Mint",
+    "relay": "Relay"
+  },
+  "header": {
+    "connectWallet": "Connect Wallet",
+    "switchNetwork": "Switch network",
+    "switch": "Switch"
+  },
+  "account": {
+    "menu": "Account menu",
+    "connectedWith": "Connected with",
+    "viewAccount": "View Account",
+    "privacy": "Privacy",
+    "disconnect": "Disconnect"
+  },
+  "map": {
+    "showInformation": "Show information",
+    "switchToMap": "Switch to Map view",
+    "switchToAr": "Switch to AR view"
+  },
+  "toast": {
+    "region": "Notifications",
+    "type": "{type, select, success {success} error {error} warning {warning} other {info}}: ",
+    "close": "Close notification"
+  },
+  "network": {
+    "switchInWallet": "Switch networks in your wallet.",
+    "switchFailed": "Could not switch networks. Switch networks in your wallet and try again."
+  },
+  "metaMaskHandoff": {
+    "waiting": "Approve in MetaMask. If it has not opened yet, you can also open it with this button.",
+    "open": "Open MetaMask"
+  },
+  "errorBoundary": {
+    "title": "Something went wrong",
+    "recoverable": "We're having trouble loading this content. This usually resolves quickly.",
+    "unexpected": "An unexpected error occurred while displaying this content.",
+    "retryCount": "Retry ({count}/3)",
+    "tryAgain": "Try Again",
+    "reload": "Reload Page",
+    "retryHelp": "Retry button will attempt to reload the failed component. Maximum 3 retries allowed."
+  },
+  "incident": {
+    "line": "{hasContext, select, yes {{context} — } other {}}{source, select, client {Client} other {Server}} incident ID: {id}",
+    "copyLabel": "{hasContext, select, yes {Copy incident ID ({context})} other {Copy incident ID}}"
+  }
+}

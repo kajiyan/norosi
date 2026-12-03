@@ -1,5 +1,7 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
+
 /**
  * Screen-reader announcement for the mint / light / relay submit lock (Issue #214).
  *
@@ -18,6 +20,9 @@
  * and the wallet/flow props are live (they can flip mid-submit). A stage- and
  * flow-independent message stays true at every point and avoids spurious
  * re-announcements. See Issue #214.
+ *
+ * Rendered from Mint.form.aria.submitting; this constant is the English source the
+ * tests compare against.
  */
 export const SUBMIT_LOCK_MESSAGE =
   'Submission in progress. The message field is temporarily locked.';
@@ -28,6 +33,7 @@ interface MintSubmitStatusProps {
 }
 
 export function MintSubmitStatus({ active }: MintSubmitStatusProps) {
+  const t = useTranslations('Mint.form.aria');
   // Persistent node (always rendered); only the text content toggles. Clearing to
   // '' is normally not announced.
   return (
@@ -38,7 +44,7 @@ export function MintSubmitStatus({ active }: MintSubmitStatusProps) {
       aria-atomic="true"
       className="sr-only"
     >
-      {active ? SUBMIT_LOCK_MESSAGE : ''}
+      {active ? t('submitting') : ''}
     </div>
   );
 }

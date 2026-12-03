@@ -26,12 +26,13 @@
  * All functions are pure (no side effects) for testability.
  */
 
+import SunCalc from 'suncalc';
 import {
   WEATHER_VISIBILITY_CONFIG,
-  DEFAULT_VISIBILITY,
   isValidWeatherColorIndex,
   type WeatherColorIndex,
 } from '@/config/gpsConfig';
+import { DEFAULT_CONDITION } from '@/lib/weather/weatherCodes';
 import { TIME_CONSTANT, isValidTimestamp } from './timeBasedGrowth';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -65,9 +66,20 @@ const MAX_MARQUEE_WIDTH = 360;
 const MIN_SMOKE_HEIGHT = 50;
 const MAX_SMOKE_HEIGHT = 500;
 
-/** Night time hours (simplified: fixed 18:00-06:00) */
+/** Night = sun below civil twilight (−6°): dark enough that a fire, not smoke, is the signal. */
+const NIGHT_SUN_ALTITUDE_RAD = (-6 * Math.PI) / 180;
+
+/** Fallback night hours (device clock) when the observer's position is unknown */
 const NIGHT_START_HOUR = 18;
 const NIGHT_END_HOUR = 6;
+
+/**
+ * Server-side cap on parent↔child distance for a relay (/api/signature chain
+ * mint, /api/signals). Above the largest reach the client can ever report as
+ * observable (clear night 15 km + MAX_SMOKE_REACH ≈ 27.2 km) with GPS margin, so
+ * honest clients never hit it; it only rejects a forged "here" (Japan → Paris).
+ */
+export const MAX_RELAY_DISTANCE_M = 30000;
 
 // ─── Signal quality table (mint-time weather → smoke quality) ────────────────
 
@@ -79,17 +91,17 @@ const NIGHT_END_HOUR = 6;
  * Historical basis: 蓬火品約 — "rain prevents raising beacon fires"
  */
 const SIGNAL_QUALITY: Record<WeatherColorIndex, number> = {
-  0: 1.3, // Clear: dry fuel, dense black smoke
-  1: 1.2, // Partly cloudy
-  2: 1.1, // Cloudy
+  0: 1.3, // Clear sky: dry fuel, dense black smoke
+  1: 1.2, // Mainly clear
+  2: 1.1, // Partly cloudy
   3: 1.0, // Overcast (baseline)
-  4: 0.85, // Light drizzle
-  5: 0.8, // Light rain
+  4: 0.85, // Drizzle
+  5: 0.8, // Slight rain
   6: 0.65, // Moderate rain
-  7: 0.6, // Rain
+  7: 0.6, // Freezing rain
   8: 0.5, // Heavy rain: "cannot raise beacon"
-  9: 0.5, // Thunder rain
-  10: 0.5, // Heavy thunder
+  9: 0.5, // Thunderstorm
+  10: 0.5, // Heavy thunderstorm
   11: 0.7, // Snow: cold but dry
   12: 0.5, // Fog: high moisture
 };
@@ -104,17 +116,17 @@ const SIGNAL_QUALITY: Record<WeatherColorIndex, number> = {
  * Historical basis: Troy→Mycenae 555km night relay (Aeschylus, Oresteia)
  */
 const NIGHT_MULTIPLIER: Record<WeatherColorIndex, number> = {
-  0: 1.5, // Clear: fire dominates dark background
-  1: 1.3, // Partly cloudy
-  2: 1.1, // Cloudy
+  0: 1.5, // Clear sky: fire dominates dark background
+  1: 1.3, // Mainly clear
+  2: 1.1, // Partly cloudy
   3: 1.0, // Overcast: no day/night difference
-  4: 0.9, // Light drizzle
-  5: 0.85, // Light rain
+  4: 0.9, // Drizzle
+  5: 0.85, // Slight rain
   6: 0.7, // Moderate rain
-  7: 0.6, // Rain
+  7: 0.6, // Freezing rain
   8: 0.5, // Heavy rain
-  9: 0.5, // Thunder rain
-  10: 0.5, // Heavy thunder
+  9: 0.5, // Thunderstorm
+  10: 0.5, // Heavy thunderstorm
   11: 0.4, // Snow: high scattering
   12: 0.3, // Fog: maximum scattering
 };
@@ -194,21 +206,21 @@ export function getActivityDecay(refCount: number): number {
 }
 
 /**
- * Night multiplier for observer visibility (Allard's Law).
- * Returns 1.0 for invalid indices or daytime.
+ * Day/night at the observer: night once the sun is below civil twilight.
+ * Without a position, falls back to the device clock (18:00-06:00).
  */
-export function getNightMultiplier(colorIndex: number): number {
-  if (isValidWeatherColorIndex(colorIndex)) {
-    return NIGHT_MULTIPLIER[colorIndex];
+export function isNightTime(
+  position: { latitude: number; longitude: number } | null,
+  now: number = Math.floor(Date.now() / 1000),
+): boolean {
+  if (position) {
+    const { altitude } = SunCalc.getPosition(
+      new Date(now * 1000),
+      position.latitude,
+      position.longitude,
+    );
+    return altitude < NIGHT_SUN_ALTITUDE_RAD;
   }
-  return 1.0;
-}
-
-/**
- * Simple day/night determination.
- * Uses local hour: night = 18:00-06:00.
- */
-export function isNightTime(now: number = Math.floor(Date.now() / 1000)): boolean {
   const hour = new Date(now * 1000).getHours();
   return hour >= NIGHT_START_HOUR || hour < NIGHT_END_HOUR;
 }
@@ -238,21 +250,13 @@ export function calculateSmokeReach(
  * Calculate observer visibility (r_observer) in meters.
  * Daytime: uses WEATHER_VISIBILITY_CONFIG directly (Koschmieder).
  * Nighttime: applies Allard's Law multiplier.
+ * Unknown weather (null, 13, out of range) is the server's residual condition
+ * (Partly Cloudy), day and night alike.
  */
-export function calculateObserverVisibility(
-  colorIndex: number | null,
-  now: number = Math.floor(Date.now() / 1000),
-): number {
-  const baseVisibility = isValidWeatherColorIndex(colorIndex)
-    ? WEATHER_VISIBILITY_CONFIG[colorIndex]
-    : DEFAULT_VISIBILITY;
-
-  if (isNightTime(now)) {
-    const multiplier = colorIndex !== null ? getNightMultiplier(colorIndex) : 1.0;
-    return baseVisibility * multiplier;
-  }
-
-  return baseVisibility;
+export function calculateObserverVisibility(colorIndex: number | null, isNight: boolean): number {
+  const weather = isValidWeatherColorIndex(colorIndex) ? colorIndex : DEFAULT_CONDITION;
+  const baseVisibility = WEATHER_VISIBILITY_CONFIG[weather];
+  return isNight ? baseVisibility * NIGHT_MULTIPLIER[weather] : baseVisibility;
 }
 
 /**
@@ -285,12 +289,14 @@ export function smokeReachToHeight(smokeReach: number): number {
 }
 
 /**
- * Convert smokeReach → MapMarquee width (100-360px).
- * Used by NFTMarkers for 2D map rendering.
+ * Convert smokeReach → MapMarquee width (100-360px, whole px).
+ * Used by NFTMarkers for 2D map rendering. Whole px: smokeReach grows by a tiny fraction
+ * every second, and a new float on every recompute would rewrite (and re-lay out) the
+ * marquee each time.
  */
 export function smokeReachToMarqueeWidth(smokeReach: number): number {
   const n = normalizeSmokeReach(smokeReach);
-  return MIN_MARQUEE_WIDTH + (MAX_MARQUEE_WIDTH - MIN_MARQUEE_WIDTH) * n;
+  return Math.round(MIN_MARQUEE_WIDTH + (MAX_MARQUEE_WIDTH - MIN_MARQUEE_WIDTH) * n);
 }
 
 // ─── Adapter helpers ────────────────────────────────────────────────────────

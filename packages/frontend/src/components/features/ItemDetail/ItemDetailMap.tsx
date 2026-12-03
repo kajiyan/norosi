@@ -10,7 +10,6 @@ import { parseColorIndex } from '@/components/shared/TokenMessageBar/utils';
 import { formatDistanceFromMeters } from '@/lib/formatDistance';
 import { formatTokenId } from '@/lib/formatTokenId';
 import { prepareMarqueeMessage } from '@/lib/marquee';
-import { useExperimentCondition } from '@/lib/experiment/useExperimentCondition';
 
 interface ItemDetailMapProps {
   token: Token;
@@ -47,9 +46,6 @@ const ItemDetailMapComponent: React.FC<ItemDetailMapProps> = ({ token }) => {
 
   const colorIndex = parseColorIndex(token.colorIndex);
 
-  // Experiment #169: ref-count / distance tags are reference visualization (C-only).
-  const { showReferenceVisualization } = useExperimentCondition();
-
   // Display values (same as CollectionItem)
   const displayRefCount = token.refCount || '0';
   const displayDistance = formatDistanceFromMeters(token.totalDistance || '0');
@@ -76,14 +72,12 @@ const ItemDetailMapComponent: React.FC<ItemDetailMapProps> = ({ token }) => {
 
           {/* Content layer */}
           <div className="item-detail-card__content">
-            {/* Top tag: reference count (#169: C-only; empty spacer kept in A/B). */}
+            {/* Top tag: reference count */}
             <div className="item-detail-card__center-wrapper">
-              {showReferenceVisualization && (
-                <div className="item-detail-card__tag">
-                  <QuoteIcon size={12} className="item-detail-card__tag-icon" />
-                  <span className="item-detail-card__tag-text">{displayRefCount}</span>
-                </div>
-              )}
+              <div className="item-detail-card__tag">
+                <QuoteIcon size={12} className="item-detail-card__tag-icon" />
+                <span className="item-detail-card__tag-text">{displayRefCount}</span>
+              </div>
             </div>
 
             {/* Center: message bar + token ID */}
@@ -98,14 +92,12 @@ const ItemDetailMapComponent: React.FC<ItemDetailMapProps> = ({ token }) => {
               <div className="item-detail-card__token-id">{displayTreeIndex}</div>
             </div>
 
-            {/* Bottom tag: total distance (#169: C-only; empty spacer kept in A/B). */}
+            {/* Bottom tag: total distance */}
             <div className="item-detail-card__center-wrapper">
-              {showReferenceVisualization && (
-                <div className="item-detail-card__tag">
-                  <TelescopeIcon size={12} className="item-detail-card__tag-icon" />
-                  <span className="item-detail-card__tag-text">{displayDistance}</span>
-                </div>
-              )}
+              <div className="item-detail-card__tag">
+                <TelescopeIcon size={12} className="item-detail-card__tag-icon" />
+                <span className="item-detail-card__tag-text">{displayDistance}</span>
+              </div>
             </div>
           </div>
 

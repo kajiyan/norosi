@@ -15,6 +15,7 @@ import {
   ALLOWED_STORE,
   OVER_LIMIT_STORE,
 } from '@/test-utils/apiRoute';
+import { rateLimitStoreKey } from '@/lib/rateLimit/policies.server';
 
 jest.mock('server-only', () => ({}));
 
@@ -22,9 +23,9 @@ const mockCheck = jest.fn();
 jest.mock('@/lib/stores', () => ({ getRateLimitStore: () => ({ check: mockCheck }) }));
 jest.mock('@/lib/observability/emfMetrics', () => ({ emitSharedStoreFailure: jest.fn() }));
 
-// NOTE: the route verifies the RPC's chain against the FIXED `polygonAmoy.id` (80002) from
-// 'viem/chains' — NOT the env-derived chain — so no chainUtils mock is needed. 'viem/chains' is
-// left un-mocked (real polygonAmoy), while 'viem' (createPublicClient/http) is mocked below.
+// NOTE: the route verifies the RPC's chain against the FIXED `polygonAmoyChain.id` (80002) from
+// chainUtils — NOT the env-derived chain — so no chainUtils mock is needed. chainUtils and
+// 'viem/chains' are left un-mocked, while 'viem' (createPublicClient/http) is mocked below.
 const mockGetChainId = jest.fn();
 const mockGetBlock = jest.fn();
 jest.mock('viem', () => ({
@@ -82,7 +83,11 @@ describe('POST /api/admin/session-start (Issue #323 Phase 2)', () => {
     expect(res.headers.get('X-RateLimit-Remaining')).toBe('0');
     expect(res.headers.get('X-RateLimit-Scope')).toBe('ip');
     expect(mockSetCutoff).toHaveBeenCalledWith(1001, 0);
-    expect(mockCheck).toHaveBeenCalledWith('dev:admin:session-start:127.0.0.1', 20, 60000);
+    expect(mockCheck).toHaveBeenCalledWith(
+      rateLimitStoreKey('ADMIN_SESSION_START_IP', '127.0.0.1'),
+      20,
+      60000,
+    );
   });
 
   it('production → 404 even with valid auth + CSRF', async () => {

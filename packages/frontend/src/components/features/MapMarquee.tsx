@@ -1,28 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTranslations } from 'next-intl';
+import { useOnScreen } from '@/hooks/useOnScreen';
+import { marqueeRepeatCount } from '@/lib/marquee';
 import styles from './openfreemap.module.css';
-
-/**
- * Layout box height constants derived from CSS.
- * Used for accurate margin compensation when scale transform is applied.
- *
- * CSS transform: scale() affects visual rendering but NOT the layout box.
- * The Marker component positions based on the layout box, so we need to
- * compensate with negative margins to align the visual element with the anchor.
- *
- * @see openfreemap.module.css for CSS values
- * @see https://developer.mozilla.org/en-US/docs/Web/CSS/transform
- */
-/** Marquee text line height: font-size 24px × line-height calc(32/24) */
-const MARQUEE_LINE_HEIGHT = 32;
-
-/** Number badge line height: font-size 32px × line-height 1.5 */
-const NUMBER_LINE_HEIGHT = 48;
-
-/** Gap between marquee and number badge in .ofm-marquee-wrap */
-const WRAP_GAP = 4;
-
-/** Vertical padding in .ofm-marquee-wrap: padding 4px 0 (top + bottom) */
-const WRAP_PADDING_VERTICAL = 8;
 
 type Props = {
   text: string;
@@ -37,8 +17,6 @@ type Props = {
   respectReducedMotion?: boolean;
   /** Optional number label shown under the marquee, prefixed with '#'. Max 3 digits. */
   badgeNumber?: number;
-  /** Optional scale applied to the whole component (root wrapper). Default: 1 */
-  scale?: number;
   /** Optional background color for the marquee (e.g., from TOKEN_COLORS). */
   bgColor?: string;
   /** Night mode — switches badge number text to white. */
@@ -53,15 +31,16 @@ export default function MapMarquee({
   gap = 12,
   respectReducedMotion = false,
   badgeNumber,
-  scale = 1,
   bgColor,
   isNight,
 }: Props) {
+  const t = useTranslations('Map.marker');
   const rootRef = useRef<HTMLButtonElement | null>(null);
   const spanRef = useRef<HTMLSpanElement | null>(null);
   const [unitWidth, setUnitWidth] = useState(0);
   const [ready, setReady] = useState(false);
-  const [visible, setVisible] = useState(true);
+  // Paused when off screen (the map's markers mount detached and unpositioned)
+  const visible = useOnScreen(rootRef);
 
   // Performance monitoring
   const performanceRef = useRef({
@@ -152,37 +131,6 @@ export default function MapMarquee({
     };
   }, [measure]);
 
-  // Pause animation when not visible in viewport using IntersectionObserver
-  // Add an "arming" delay so initial layout/portals don't incorrectly pause animation
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') return;
-
-    let armed = false;
-    const armTimer = setTimeout(() => {
-      armed = true;
-    }, 600);
-
-    const io = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        const isIntersecting = entry.isIntersecting && entry.intersectionRatio > 0;
-        if (isIntersecting) {
-          setVisible(true);
-        } else if (armed) {
-          // Only pause after the initial mount/relayout window
-          setVisible(false);
-        }
-      },
-      { root: null, threshold: [0, 0.01] },
-    );
-    io.observe(el);
-    return () => {
-      clearTimeout(armTimer);
-      io.disconnect();
-    };
-  }, []);
-
   useEffect(() => {
     const loadFontsAndMeasure = async () => {
       try {
@@ -221,10 +169,6 @@ export default function MapMarquee({
     }
     return undefined;
   }, [unitWidth]);
-
-  useEffect(() => {
-    if (ready) setVisible(true);
-  }, [ready]);
 
   useEffect(() => {
     if (ready && visible) {
@@ -276,108 +220,68 @@ export default function MapMarquee({
 
   const unitText = `${text}\u3000`;
 
-  const numberText = useMemo(() => {
+  const badge = useMemo(() => {
     if (badgeNumber === undefined || badgeNumber === null) return null;
-    const n = Math.max(0, Math.min(999, Math.floor(badgeNumber)));
-    return `#${n}`;
+    return Math.max(0, Math.min(999, Math.floor(badgeNumber)));
   }, [badgeNumber]);
+  const numberText = badge === null ? null : `#${badge}`;
 
-  // Decide how many units to render to visually fill the container plus buffer
   const repeatCount = useMemo(() => {
     if (!unitWidth) return 0;
-    const n = Math.ceil(width / period) + 4; // cover viewport + buffer while shifting by one period
-    return Math.max(4, n);
+    return marqueeRepeatCount(width, period);
   }, [unitWidth, period, width]);
 
-  // Calculate layout box height based on badge presence
-  // This is used for accurate margin compensation when scale transform is applied
-  const layoutBoxHeight =
-    MARQUEE_LINE_HEIGHT + WRAP_PADDING_VERTICAL + (numberText ? NUMBER_LINE_HEIGHT + WRAP_GAP : 0);
-
-  // Calculate margin compensation for scale transform
-  // CSS transform: scale() shrinks towards transformOrigin (right bottom),
-  // creating unused space that must be compensated with negative margins
-  const marginLeft = -width * (1 - scale);
-  const marginTop = -layoutBoxHeight * (1 - scale);
-
-  /**
-   * Wrapper pattern for CSS transform scale with layout box correction.
-   *
-   * Problem: CSS transform: scale() affects visual rendering and hit testing,
-   * but does NOT affect the element's layout box. The Marker component positions
-   * based on the layout box, causing invisible clickable areas.
-   *
-   * Solution:
-   * 1. Outer div: Applies transform with pointer-events: none
-   * 2. Inner button: Has pointer-events: auto (only visible area is clickable)
-   * 3. Negative margins: Shrink layout box to match visual size
-   *
-   * @see https://developer.mozilla.org/en-US/docs/Web/CSS/transform
-   * @see https://developer.mozilla.org/en-US/docs/Web/CSS/pointer-events
-   */
+  // Rendered at 1 px per meter; NFTMarkers' scale wrapper turns that into map pixels.
   return (
-    <div
-      style={{
-        transform: `scale(${scale})`,
-        transformOrigin: 'right bottom',
-        pointerEvents: 'none',
-        // Compensate for unused space created by scale transform
-        marginLeft,
-        marginTop,
-      }}
+    <button
+      ref={rootRef}
+      type="button"
+      className={styles['ofm-marquee-wrap']}
+      onClick={handleActivate}
+      onTouchEnd={handleActivate}
+      onTouchStart={handleTouchStart}
+      onPointerDown={handlePointerDown}
+      aria-label={badge === null ? text : t('aria.label', { text, number: badge })}
     >
-      <button
-        ref={rootRef}
-        type="button"
-        className={styles['ofm-marquee-wrap']}
-        onClick={handleActivate}
-        onTouchEnd={handleActivate}
-        onTouchStart={handleTouchStart}
-        onPointerDown={handlePointerDown}
-        aria-label={numberText ? `${text} ${numberText}` : text}
+      <div
+        className={`${styles['ofm-marquee']} ${styles['ofm-marquee--rotated']}`}
+        data-ready={ready ? 'true' : 'false'}
+        data-visible={visible ? 'true' : 'false'}
+        data-respect-rm={respectReducedMotion ? 'true' : 'false'}
+        style={{
+          ...style,
+          width: `${width}px`,
+          ...(bgColor ? { backgroundColor: bgColor } : {}),
+        }}
       >
-        <div
-          className={`${styles['ofm-marquee']} ${styles['ofm-marquee--rotated']}`}
-          data-ready={ready ? 'true' : 'false'}
-          data-visible={visible ? 'true' : 'false'}
-          data-respect-rm={respectReducedMotion ? 'true' : 'false'}
-          style={{
-            ...style,
-            width: `${width}px`,
-            ...(bgColor ? { backgroundColor: bgColor } : {}),
-          }}
+        <span
+          className={styles['ofm-marquee__track']}
+          aria-hidden={!ready}
+          style={{ animationPlayState: ready && visible ? 'running' : 'paused' }}
         >
-          <span
-            className={styles['ofm-marquee__track']}
-            aria-hidden={!ready}
-            style={{
-              animationPlayState: ready && visible ? 'running' : 'paused',
-              willChange: visible ? ('transform' as const) : undefined,
-            }}
-          >
-            <span ref={spanRef} className={styles['ofm-marquee__unit']}>
+          <span ref={spanRef} className={styles['ofm-marquee__unit']}>
+            {unitText}
+          </span>
+          {Array.from({ length: Math.max(0, repeatCount - 1) }).map((_, i) => (
+            <span className={styles['ofm-marquee__unit']} key={i}>
               {unitText}
             </span>
-            {Array.from({ length: Math.max(0, repeatCount - 1) }).map((_, i) => (
-              <span className={styles['ofm-marquee__unit']} key={i}>
-                {unitText}
-              </span>
-            ))}
-          </span>
+          ))}
+        </span>
+      </div>
+      {numberText === null ? (
+        // No number (a temporary signal): a shorter row in its place keeps the bar clear of the
+        // dot and, like the number, stays a tap target (the wrap itself takes no pointer events)
+        <div className={styles['ofm-marquee__spacer']} />
+      ) : (
+        <div
+          className={styles['ofm-marquee__num']}
+          aria-hidden={!ready}
+          style={{ color: isNight ? '#fff' : undefined }}
+        >
+          {numberText}
         </div>
-        {numberText && (
-          <div
-            className={styles['ofm-marquee__num']}
-            aria-hidden={!ready}
-            style={{
-              willChange: ready && visible ? ('transform' as const) : undefined,
-              color: isNight ? '#fff' : undefined,
-            }}
-          >
-            {numberText}
-          </div>
-        )}
-      </button>
-    </div>
+      )}
+    </button>
   );
 }

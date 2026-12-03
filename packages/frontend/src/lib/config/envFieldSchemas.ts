@@ -48,7 +48,7 @@ const httpsUrl = (label: string) =>
 
 /** Production Polygon subgraph URL: non-empty https, and NOT a testnet OR dev
  *  endpoint (Issue #177: prod must never read Amoy/testnet/dev subgraph data).
- *  `norosi-dev` catches the documented dev Studio slug (…/norosi-dev/v4.2), which
+ *  `norosi-dev` catches the documented dev Studio slug (…/norosi-dev/v5.0), which
  *  contains none of the testnet tokens; the prod Studio rollback slug `norosi`
  *  (…/norosi/v1.x) is NOT matched. Keep in sync with the sst.config.ts guard. */
 export const polygonSubgraphUrlSchema = httpsUrl('POLYGON_SUBGRAPH_URL').refine(

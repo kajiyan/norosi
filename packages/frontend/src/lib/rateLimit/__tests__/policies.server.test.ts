@@ -3,6 +3,7 @@
  *
  * Production, local, and test remain byte-identical to the pre-registry values. Only the
  * explicit dev allowlist may use the venue calibration max, and only dev keys gain a namespace.
+ * What reaches Redis (hashed subjects only) is covered in policies.redis.test.ts.
  */
 
 const mockCheckRateLimit = jest.fn().mockResolvedValue({ allowed: true, remaining: 1 });
@@ -44,12 +45,6 @@ const EXPECTED: Record<
     keyPrefix: 'weather:ip:',
     scope: 'ip',
     maxByStage: maxByStage(10, 100),
-    windowMs: 60000,
-  },
-  ELEVATION_IP: {
-    keyPrefix: 'elev:ip:',
-    scope: 'ip',
-    maxByStage: maxByStage(30),
     windowMs: 60000,
   },
   AUTH_NONCE_IP: {
@@ -154,7 +149,6 @@ const EXPECTED_OPERATIONS: Record<
   (typeof POLICY_DEFINITIONS)[PolicyId]['routeOperation']
 > = {
   WEATHER_IP: 'weather',
-  ELEVATION_IP: 'elevation',
   AUTH_NONCE_IP: 'auth-nonce',
   AUTH_VERIFY_IP: 'auth-verify',
   AUTH_VERIFY_WALLET: 'auth-verify',
@@ -212,7 +206,6 @@ describe('stage-aware rate-limit policy registry (PR1B-RL2A)', () => {
       Object.fromEntries(ids.map((id) => [id, POLICY_DEFINITIONS[id].maxByStage.production])),
     ).toEqual({
       WEATHER_IP: 10,
-      ELEVATION_IP: 30,
       AUTH_NONCE_IP: 10,
       AUTH_VERIFY_IP: 20,
       AUTH_VERIFY_WALLET: 5,
@@ -256,16 +249,17 @@ describe('stage-aware rate-limit policy registry (PR1B-RL2A)', () => {
       process.env.STAGE = stage;
     });
 
-    it.each(ids)('%s builds the expected key and store arguments', async (id) => {
+    it.each(ids)('%s builds a hashed key and the expected store arguments', async (id) => {
       const subject =
         EXPECTED[id].scope === 'wallet'
           ? '0xABC0000000000000000000000000000000000000'
           : '203.0.113.7';
       const result = await checkRateLimitPolicy(id, subject);
-      const expectedSubject = EXPECTED[id].scope === 'wallet' ? subject.toLowerCase() : subject;
       const stagePrefix = stage === 'dev' ? 'dev:' : '';
       expect(mockCheckRateLimit).toHaveBeenCalledWith(
-        `${stagePrefix}${EXPECTED[id].keyPrefix}${expectedSubject}`,
+        expect.stringMatching(
+          new RegExp(`^${stagePrefix}v2:${EXPECTED[id].keyPrefix}[0-9a-f]{64}$`),
+        ),
         EXPECTED[id].maxByStage[stage],
         EXPECTED[id].windowMs,
       );
@@ -284,11 +278,10 @@ describe('stage-aware rate-limit policy registry (PR1B-RL2A)', () => {
 
     it('lowercases a wallet subject so the JWT address keys consistently', async () => {
       await checkRateLimitPolicy('SIGNATURE_WALLET', '0xDeAdBeef00000000000000000000000000000000');
-      expect(mockCheckRateLimit).toHaveBeenCalledWith(
-        'sig:wallet:0xdeadbeef00000000000000000000000000000000',
-        5,
-        60000,
-      );
+      await checkRateLimitPolicy('SIGNATURE_WALLET', '0xdeadbeef00000000000000000000000000000000');
+      const [[mixedCase, max, windowMs], [lowerCase]] = mockCheckRateLimit.mock.calls;
+      expect(mixedCase).toBe(lowerCase);
+      expect([max, windowMs]).toEqual([5, 60000]);
     });
   });
 

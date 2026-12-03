@@ -2,6 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { Provider } from 'react-redux';
 import { createTestStore } from '@/test-utils/createTestStore';
+import { createNftMapState } from '@/test-utils/nftMapState';
 
 // Override moduleNameMapper mock with inline mock for this file.
 // This is needed because the error test uses jest.requireMock() to temporarily
@@ -88,15 +89,16 @@ jest.mock('react-map-gl/maplibre', () => {
     NavigationControl: ({ position }: any) => <div data-testid={`nav-control-${position}`} />,
     AttributionControl: ({ position }: any) => <div data-testid={`attribution-${position}`} />,
     useControl: jest.fn(),
+    // Same as the shared mock (src/__mocks__/react-map-gl/maplibre.js).
+    useMap: () => ({ current: undefined }),
   };
 });
 
 // Mock NFTConnectionLines component to avoid deck.gl import issues
-jest.mock('../NFTConnectionLines', () => {
-  return jest.fn().mockImplementation(() => ({
-    id: 'mock-connection-layer',
-  }));
-});
+jest.mock('../NFTConnectionLines', () => ({
+  createNFTConnectionLines: () => null,
+  createSignalConnectionPaths: () => null,
+}));
 
 // Mock the other map components
 jest.mock('../MapMarquee', () => {
@@ -194,10 +196,9 @@ jest.mock('@/utils/mapDataTransform', () => {
     filterTokensInViewport: jest.fn().mockReturnValue(mockProcessedTokens),
     limitTokensByPriority: jest.fn().mockReturnValue(mockProcessedTokens),
     getTokenColor: jest.fn().mockReturnValue('#F3A0B6'),
-    calculateMarkerScale: jest.fn().mockReturnValue(1.0),
     createConnectionLines: jest.fn().mockReturnValue([]),
     createGradientSegments: jest.fn().mockReturnValue([]),
-    validateTokenCoordinates: jest.fn().mockReturnValue(true),
+    createSignalPaths: jest.fn().mockReturnValue([]),
   };
 });
 
@@ -206,7 +207,7 @@ describe('MapComponent Integration Tests', () => {
 
   beforeEach(() => {
     store = createTestStore({
-      nftMap: {
+      nftMap: createNftMapState({
         tokens: {
           '1': {
             id: '1',
@@ -287,8 +288,6 @@ describe('MapComponent Integration Tests', () => {
           },
         },
         visibleTokenIds: ['1', '2'],
-        loading: false,
-        error: null,
         viewport: {
           bounds: [139.7, 35.6, 139.8, 35.7] as [number, number, number, number],
           zoom: 12,
@@ -301,15 +300,7 @@ describe('MapComponent Integration Tests', () => {
           r10: ['cell5', 'cell6'],
           r12: ['cell7', 'cell8'],
         },
-        selectedTokenId: null,
-        selectedTreeId: null,
-        selectedTreeTokenIds: [],
-        treeTokensLoading: false,
-        sessionCutoffEpochSec: 0,
-        sessionCutoffStatus: 'idle',
-        sessionCutoffRevision: 0,
-        sessionCutoffUpdatedAt: 0,
-      },
+      }),
     });
     jest.clearAllMocks();
   });
@@ -363,32 +354,14 @@ describe('MapComponent Integration Tests', () => {
   describe('Loading and Error States', () => {
     it('should display loading indicator when loading', async () => {
       store = createTestStore({
-        nftMap: {
-          tokens: {},
-          visibleTokenIds: [],
+        nftMap: createNftMapState({
           loading: true,
-          error: null,
           viewport: {
             bounds: [139.0, 35.0, 140.0, 36.0] as [number, number, number, number],
             zoom: 12,
             center: [139.5, 35.5] as [number, number],
           },
-          lastFetchTime: 0,
-          h3Cells: {
-            r6: [],
-            r8: [],
-            r10: [],
-            r12: [],
-          },
-          selectedTokenId: null,
-          selectedTreeId: null,
-          selectedTreeTokenIds: [],
-          treeTokensLoading: false,
-          sessionCutoffEpochSec: 0,
-          sessionCutoffStatus: 'idle',
-          sessionCutoffRevision: 0,
-          sessionCutoffUpdatedAt: 0,
-        },
+        }),
       });
 
       renderWithProvider(<MapComponent />);
@@ -398,32 +371,14 @@ describe('MapComponent Integration Tests', () => {
 
     it('should display error message when there is an NFT map error', async () => {
       store = createTestStore({
-        nftMap: {
-          tokens: {},
-          visibleTokenIds: [],
-          loading: false,
+        nftMap: createNftMapState({
           error: 'Failed to load tokens',
           viewport: {
             bounds: [139.0, 35.0, 140.0, 36.0] as [number, number, number, number],
             zoom: 12,
             center: [139.5, 35.5] as [number, number],
           },
-          lastFetchTime: 0,
-          h3Cells: {
-            r6: [],
-            r8: [],
-            r10: [],
-            r12: [],
-          },
-          selectedTokenId: null,
-          selectedTreeId: null,
-          selectedTreeTokenIds: [],
-          treeTokensLoading: false,
-          sessionCutoffEpochSec: 0,
-          sessionCutoffStatus: 'idle',
-          sessionCutoffRevision: 0,
-          sessionCutoffUpdatedAt: 0,
-        },
+        }),
       });
 
       renderWithProvider(<MapComponent />);

@@ -81,5 +81,18 @@ module.exports = {
   AttributionControl: function AttributionControl(props) {
     return React.createElement('div', { 'data-testid': 'attribution-' + props.position });
   },
+  // GeoJSON source: expose `data` so tests can assert the geometry.
+  Source: function Source(props) {
+    return React.createElement(
+      'div',
+      { 'data-testid': 'map-source-' + props.id, 'data-geojson': JSON.stringify(props.data) },
+      props.children,
+    );
+  },
+  Layer: function Layer(props) {
+    return React.createElement('div', { 'data-testid': 'map-layer-' + props.id });
+  },
   useControl: jest.fn(),
+  // No live map in jsdom: map-bound overlays (SightLine HUD) render nothing.
+  useMap: () => ({ current: undefined }),
 };

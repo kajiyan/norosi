@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { memo } from 'react';
 import { TokenActivity, MintEvent, TransferEvent } from '@/hooks/useTokenDetail';
 import { PlusIcon, ArrowRightIcon } from '@/components/ui/Icons';
@@ -16,36 +17,50 @@ interface ItemDetailActivityProps {
 /**
  * Mint event item component
  */
-const MintEventItem: React.FC<{ event: MintEvent }> = ({ event }) => (
-  <div className="item-detail-activity__item">
-    <div className="item-detail-activity__item-icon">
-      <PlusIcon size={16} />
+const MintEventItem: React.FC<{ event: MintEvent }> = ({ event }) => {
+  const t = useTranslations('Item.activity');
+  const tTime = useTranslations('Common.time');
+  return (
+    <div className="item-detail-activity__item">
+      <div className="item-detail-activity__item-icon">
+        <PlusIcon size={16} />
+      </div>
+      <div className="item-detail-activity__item-content">
+        <div className="item-detail-activity__item-type">{t('minted')}</div>
+        <div className="item-detail-activity__item-address">
+          {t('mintedTo', { address: formatAddress(event.to.address) })}
+        </div>
+        <div className="item-detail-activity__item-time">
+          {formatRelativeTime(event.timestamp, tTime)}
+        </div>
+      </div>
     </div>
-    <div className="item-detail-activity__item-content">
-      <div className="item-detail-activity__item-type">Minted</div>
-      <div className="item-detail-activity__item-address">to {formatAddress(event.to.address)}</div>
-      <div className="item-detail-activity__item-time">{formatRelativeTime(event.timestamp)}</div>
-    </div>
-  </div>
-);
+  );
+};
 
 /**
  * Transfer event item component
  */
-const TransferEventItem: React.FC<{ event: TransferEvent }> = ({ event }) => (
-  <div className="item-detail-activity__item">
-    <div className="item-detail-activity__item-icon">
-      <ArrowRightIcon size={16} />
-    </div>
-    <div className="item-detail-activity__item-content">
-      <div className="item-detail-activity__item-type">Transferred</div>
-      <div className="item-detail-activity__item-address">
-        {formatAddress(event.from.address)} → {formatAddress(event.to.address)}
+const TransferEventItem: React.FC<{ event: TransferEvent }> = ({ event }) => {
+  const t = useTranslations('Item.activity');
+  const tTime = useTranslations('Common.time');
+  return (
+    <div className="item-detail-activity__item">
+      <div className="item-detail-activity__item-icon">
+        <ArrowRightIcon size={16} />
       </div>
-      <div className="item-detail-activity__item-time">{formatRelativeTime(event.timestamp)}</div>
+      <div className="item-detail-activity__item-content">
+        <div className="item-detail-activity__item-type">{t('transferred')}</div>
+        <div className="item-detail-activity__item-address">
+          {formatAddress(event.from.address)} → {formatAddress(event.to.address)}
+        </div>
+        <div className="item-detail-activity__item-time">
+          {formatRelativeTime(event.timestamp, tTime)}
+        </div>
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 /**
  * ItemDetailActivity - Transaction history section
@@ -56,14 +71,15 @@ const ItemDetailActivityComponent: React.FC<ItemDetailActivityProps> = ({
   loading = false,
   error = null,
 }) => {
+  const t = useTranslations('Item.activity');
   const { mintEvent, transferEvents } = activity;
   const hasActivity = mintEvent || transferEvents.length > 0;
 
   if (loading) {
     return (
       <section className="item-detail-activity">
-        <h2 className="item-detail-activity__title">Activity</h2>
-        <div className="item-detail-activity__empty">Loading activity...</div>
+        <h2 className="item-detail-activity__title">{t('title')}</h2>
+        <div className="item-detail-activity__empty">{t('loading')}</div>
       </section>
     );
   }
@@ -73,8 +89,8 @@ const ItemDetailActivityComponent: React.FC<ItemDetailActivityProps> = ({
   if (error) {
     return (
       <section className="item-detail-activity">
-        <h2 className="item-detail-activity__title">Activity</h2>
-        <div className="item-detail-activity__empty">Failed to load activity</div>
+        <h2 className="item-detail-activity__title">{t('title')}</h2>
+        <div className="item-detail-activity__empty">{t('error')}</div>
       </section>
     );
   }
@@ -82,15 +98,15 @@ const ItemDetailActivityComponent: React.FC<ItemDetailActivityProps> = ({
   if (!hasActivity) {
     return (
       <section className="item-detail-activity">
-        <h2 className="item-detail-activity__title">Activity</h2>
-        <div className="item-detail-activity__empty">No activity found</div>
+        <h2 className="item-detail-activity__title">{t('title')}</h2>
+        <div className="item-detail-activity__empty">{t('empty')}</div>
       </section>
     );
   }
 
   return (
     <section className="item-detail-activity">
-      <h2 className="item-detail-activity__title">Activity</h2>
+      <h2 className="item-detail-activity__title">{t('title')}</h2>
       <div className="item-detail-activity__list">
         {/* Transfer events (newest first) */}
         {transferEvents.map((event) => (

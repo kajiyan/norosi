@@ -98,7 +98,9 @@ describe('envFieldSchemas (Issue #177 shared validation rules)', () => {
           'https://api.studio.thegraph.com/query/1754823/norosi-dev/v4.2',
         ).success,
       ).toBe(false);
-      // The prod Studio rollback target (slug `norosi`) must still pass.
+      // A Studio URL of the production slug (`norosi`) must still pass the schema — it is the
+      // ROLLBACK.md §4.2 escape hatch. (Whether Studio still serves it is a separate question:
+      // on 2026-11-10 it did not; §4.2 says how to check.)
       expect(
         polygonSubgraphUrlSchema.safeParse(
           'https://api.studio.thegraph.com/query/1754823/norosi/v1.1.0',

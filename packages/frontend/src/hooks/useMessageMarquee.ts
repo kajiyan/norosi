@@ -14,20 +14,26 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import { marqueeRepeatCount } from '@/lib/marquee';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface MessageMarqueeOptions {
   gap: number;
-  viewportLength: number;
+  /**
+   * The box the text runs through, before rotation: its width is the visible length,
+   * measured rather than passed in, so the copies always cover what the CSS shows.
+   */
+  viewportRef: RefObject<HTMLElement | null>;
   text: string;
 }
 
 export function useMessageMarquee<T extends HTMLElement>(
   targetRef: RefObject<T | null>,
-  { gap, viewportLength, text }: MessageMarqueeOptions,
+  { gap, viewportRef, text }: MessageMarqueeOptions,
 ) {
   const [unitWidth, setUnitWidth] = useState(0);
+  const [viewportLength, setViewportLength] = useState(0);
   const retryTimerRef = useRef<number | null>(null);
 
   const clearRetryTimer = useCallback(() => {
@@ -40,6 +46,9 @@ export function useMessageMarquee<T extends HTMLElement>(
   const measure = useCallback(() => {
     if (typeof window === 'undefined') return;
     clearRetryTimer();
+
+    const viewport = viewportRef.current?.offsetWidth ?? 0;
+    setViewportLength((prev) => (prev !== viewport ? viewport : prev));
 
     const span = targetRef.current;
     if (!span) return;
@@ -64,7 +73,7 @@ export function useMessageMarquee<T extends HTMLElement>(
         }
       }, 50);
     }
-  }, [clearRetryTimer, targetRef]);
+  }, [clearRetryTimer, targetRef, viewportRef]);
 
   useIsomorphicLayoutEffect(() => {
     if (typeof window === 'undefined') return;
@@ -120,8 +129,7 @@ export function useMessageMarquee<T extends HTMLElement>(
 
   const repeatCount = useMemo(() => {
     if (!unitWidth) return 1;
-    const needed = Math.ceil(viewportLength / period) + 3;
-    return Math.max(4, needed);
+    return marqueeRepeatCount(viewportLength, period);
   }, [period, unitWidth, viewportLength]);
 
   return {

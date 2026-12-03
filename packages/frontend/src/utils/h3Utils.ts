@@ -1,12 +1,5 @@
 import { latLngToCell, gridDisk, cellToLatLng } from 'h3-js';
 
-interface Bounds {
-  north: number;
-  south: number;
-  east: number;
-  west: number;
-}
-
 interface ViewportBounds {
   bounds: [number, number, number, number]; // [west, south, east, north]
   zoom: number;
@@ -44,7 +37,7 @@ function getGridDiskRadiusForZoom(zoom: number): number {
  * Get which H3 resolutions to query based on zoom level
  * Lower zoom = only need coarse resolutions
  */
-export function getResolutionsForZoom(zoom: number): {
+function getResolutionsForZoom(zoom: number): {
   r6: boolean;
   r8: boolean;
   r10: boolean;
@@ -87,28 +80,6 @@ export function getResolutionsForZoom(zoom: number): {
  */
 export function getSignalQueryResolution(r8CellCount: number): 'r6' | 'r8' {
   return r8CellCount > 0 && r8CellCount < MAX_CELLS_PER_RESOLUTION ? 'r8' : 'r6';
-}
-
-export function getH3ResolutionFromZoom(zoom: number): number {
-  if (zoom >= 18) return 12;
-  if (zoom >= 15) return 11;
-  if (zoom >= 12) return 10;
-  if (zoom >= 9) return 9;
-  if (zoom >= 6) return 8;
-  if (zoom >= 3) return 7;
-  return 6;
-}
-
-export function boundsToPolygon(bounds: Bounds): number[][] {
-  const { north, south, east, west } = bounds;
-
-  return [
-    [north, west],
-    [north, east],
-    [south, east],
-    [south, west],
-    [north, west],
-  ];
 }
 
 export function getH3CellsForBounds(viewportBounds: ViewportBounds): {
@@ -237,23 +208,6 @@ export function getH3CellsForBounds(viewportBounds: ViewportBounds): {
   return result;
 }
 
-export function isInViewport(
-  latitude: string | number,
-  longitude: string | number,
-  bounds: [number, number, number, number],
-): boolean {
-  const lat = typeof latitude === 'string' ? parseFloat(latitude) : latitude;
-  const lng = typeof longitude === 'string' ? parseFloat(longitude) : longitude;
-
-  if (isNaN(lat) || isNaN(lng)) {
-    return false;
-  }
-
-  const [west, south, east, north] = bounds;
-
-  return lat >= south && lat <= north && lng >= west && lng <= east;
-}
-
 export function hasSignificantViewportChange(
   newBounds: [number, number, number, number],
   oldBounds: [number, number, number, number] | null,
@@ -318,7 +272,7 @@ export function hasSignificantViewportChange(
   return hasSignificantChange;
 }
 
-export function getViewportCenter(bounds: [number, number, number, number]): [number, number] {
+function getViewportCenter(bounds: [number, number, number, number]): [number, number] {
   const [west, south, east, north] = bounds;
   return [(west + east) / 2, (south + north) / 2];
 }
@@ -341,7 +295,7 @@ export function expandBounds(
   ];
 }
 
-export function getCellDistance(cellId1: string, cellId2: string): number {
+function getCellDistance(cellId1: string, cellId2: string): number {
   try {
     const [lat1, lng1] = cellToLatLng(cellId1);
     const [lat2, lng2] = cellToLatLng(cellId2);

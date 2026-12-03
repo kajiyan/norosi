@@ -77,7 +77,6 @@ export const Norosi2D = forwardRef<Norosi2DRef, Norosi2DProps>(
       lineSpread,
       groupWaveCounts,
       groupParentWaveCounts,
-      animate = true,
       disableScroll = false,
       onReady,
     },
@@ -377,19 +376,18 @@ export const Norosi2D = forwardRef<Norosi2DRef, Norosi2DProps>(
       groupParentWaveCounts,
     );
 
-    // Respect the OS "reduce motion" setting: reuse the proven static-frame
-    // path from experiment #169 (also skips the per-frame SVG filter re-runs)
+    // Respect the OS "reduce motion" setting: render a single static frame
+    // (also skips the per-frame SVG filter re-runs)
     const prefersReducedMotion = usePrefersReducedMotion();
 
     // Animation Loop
-    // #169: `animate={false}` (condition B) renders a single static frame.
     // webgl mode lifts the iOS 30fps cap (frameIntervalSeconds: null) — the
     // per-repaint cost the cap compensated for was the CPU-rendered SVG filter
     useAnimationLoop(
       paperScopeRef.current,
       waves.pathsRef,
       waves.isReady,
-      animate && !prefersReducedMotion,
+      !prefersReducedMotion,
       rendererMode === 'webgl' ? null : undefined,
       invalidate,
     );

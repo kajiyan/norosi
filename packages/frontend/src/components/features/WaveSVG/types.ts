@@ -104,23 +104,3 @@ export interface WaveParams {
    */
   phase1e4: bigint;
 }
-
-/**
- * Gradient stop configuration
- */
-export interface GradientStop {
-  /**
-   * Offset percentage (0-100)
-   */
-  offset: string;
-
-  /**
-   * Stop color (hex format)
-   */
-  color: string;
-
-  /**
-   * Stop opacity (0-1)
-   */
-  opacity: number;
-}

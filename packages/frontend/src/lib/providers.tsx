@@ -1,22 +1,26 @@
 'use client';
 
-import { useState } from 'react';
 import { store } from './store';
 import { Provider } from 'react-redux';
-import { isReconnectDisabledByExperiment } from '@/lib/experiment/readCondition';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { WagmiProvider } from 'wagmi';
-import { RainbowKitProvider } from '@rainbow-me/rainbowkit';
+import { RainbowKitProvider, type Locale as RainbowKitLocale } from '@rainbow-me/rainbowkit';
+import { useLocale } from 'next-intl';
+import type { Locale } from '@/i18n/config';
 import { config } from './wagmi';
 import { getChainId } from '@/lib/chain/chainUtils';
 import { ApolloProviderWrapper } from './apollo-provider';
 import { ToastProvider } from '@/components/ui';
 import { WalletReconnectProvider } from '@/components/providers/WalletReconnectProvider';
 import { AuthProvider } from '@/components/providers/AuthProvider';
+import { MetaMaskHandoffCard } from '@/components/features/MetaMaskHandoffCard';
 import { usePageViewTracking } from '@/hooks/usePageViewTracking';
 import { useWalletAnalytics } from '@/hooks/useWalletAnalytics';
 import { useAnalytics } from '@/hooks/useAnalytics';
 import '@rainbow-me/rainbowkit/styles.css';
+
+/** RainbowKit's built-in copy for each app locale (its connect, account and chain modals). */
+const RAINBOWKIT_LOCALE: Record<Locale, RainbowKitLocale> = { ja: 'ja-JP', en: 'en-US' };
 
 // QueryClient factory function with proper defaults
 function makeQueryClient() {
@@ -60,16 +64,10 @@ function AnalyticsBootstrap({ children }: { children: React.ReactNode }) {
 export function Providers({ children }: { children: React.ReactNode }) {
   // getQueryClient ensures HMR stability by returning the same instance
   const queryClient = getQueryClient();
-
-  // Experiment #171: wagmi's native reconnectOnMount (default true) is the reliable
-  // reconnect-on-reload path (restores from wagmi's own storage). Keep it true for
-  // B/C/normal/production; disable it ONLY for condition A (staging) so the participant
-  // stays unconnected. Read synchronously and freeze at mount (the value only matters at
-  // WagmiProvider mount). Defaults to keeping native reconnect — never breaks normal users.
-  const [reconnectOnMount] = useState(() => !isReconnectDisabledByExperiment());
+  const locale = useLocale();
 
   return (
-    <WagmiProvider config={config} reconnectOnMount={reconnectOnMount}>
+    <WagmiProvider config={config}>
       <QueryClientProvider client={queryClient}>
         {/* initialChain targets the deploy's single chain (stg → Amoy, prod →
             Polygon) so a fresh connect prompts add+switch to it inside the one
@@ -80,13 +78,16 @@ export function Providers({ children }: { children: React.ReactNode }) {
             manual chain changes, so the header/mint "Switch network" recovery
             (useTargetChainSwitch) remains. Passing the numeric id avoids
             Chain-object identity concerns and is SSR-stable (build-time env). */}
-        <RainbowKitProvider locale="en-US" initialChain={getChainId()}>
+        <RainbowKitProvider locale={RAINBOWKIT_LOCALE[locale]} initialChain={getChainId()}>
           <Provider store={store}>
             <WalletReconnectProvider>
               <ApolloProviderWrapper>
                 <AnalyticsBootstrap>
                   <ToastProvider>
                     <AuthProvider>{children}</AuthProvider>
+                    {/* Global "Open MetaMask" retry for a dropped mobile deep link; renders
+                        nothing until the SDK's launch leaves the page visible. */}
+                    <MetaMaskHandoffCard />
                   </ToastProvider>
                 </AnalyticsBootstrap>
               </ApolloProviderWrapper>

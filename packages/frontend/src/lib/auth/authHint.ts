@@ -59,15 +59,6 @@ export const readAuthMeta = (): AuthMeta | null => {
   }
 };
 
-/**
- * True iff a stored hint indicates an unexpired session. A client-side heuristic only; actual
- * JWT validation happens server-side via the httpOnly cookie. Safe on the server (false).
- */
-export const isAuthMetaValid = (): boolean => {
-  const meta = readAuthMeta();
-  return meta !== null && Date.now() < meta.expiresAt;
-};
-
 /** The stored hint's address if the session appears valid (unexpired), else null. */
 export const getAuthAddress = (): string | null => {
   const meta = readAuthMeta();
@@ -75,9 +66,8 @@ export const getAuthAddress = (): string | null => {
 };
 
 /**
- * The stored hint's expiry (epoch ms), or null if absent / unreadable / malformed. Distinct
- * from isAuthMetaValid(): lets callers tell "no hint" (storage unavailable) apart from "hint
- * present but expired".
+ * The stored hint's expiry (epoch ms), or null if absent / unreadable / malformed. Lets callers
+ * tell "no hint" (storage unavailable) apart from "hint present but expired".
  */
 export const getAuthMetaExpiry = (): number | null => {
   const meta = readAuthMeta();

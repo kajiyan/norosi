@@ -7,7 +7,7 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 /// @notice Burns a configurable, precise amount of gas inside
 ///         `supportsInterface` and `ownerOf` so tests can verify that
 ///         NOROSI's external validation enforces `ERC165_CHECK_GAS = 30000`
-///         for the former and `EXTERNAL_OWNER_OF_GAS = 5000` for the latter.
+///         for the former and `OWNER_PROBE_GAS_LIMIT = 15000` for the latter.
 /// @dev Uses a `gasleft()`-gated `keccak256` loop. The target burn amount
 ///      is expressed in gas units (not iteration counts), giving robust
 ///      per-cap calibration that does not depend on optimizer / viaIR / fork

@@ -21,7 +21,7 @@
 ### 主な機能
 
 - 🗺️ **地理座標エンコーディング**: TokenIDに緯度・経度を埋め込み（ミリオンス単位）
-- 🔗 **ERC-5521 Referable NFT**: トークン間の双方向参照関係
+- 🔗 **ERC-5521（Referable NFT）の参照関係**: 仕様の`IERC_5521`インターフェースを実装する。同一コントラクト内の親子の初期参照は親と子の双方に記録し、外部コントラクトのNFTへの参照は参照する側にだけ記録する。外部コントラクトからの被参照通知（仕様の`TargetContract`）は意図して実装しない
 - 🎨 **オンチェーンSVG生成**: 9-12KBの動的SVGを完全オンチェーンで生成
 - 📍 **4レベルH3ジオスパーシャルインデックス**: r6/r8/r10/r12の多解像度検索
 - 🔐 **EIP-712署名ミント**: ガスレスミントのための構造化データ署名
@@ -31,7 +31,7 @@
 
 - **ERC-721**: 基本的なNFT機能
 - **ERC-721 Enumerable**: トークン列挙サポート
-- **ERC-5521**: 参照可能NFT（双方向参照）
+- **ERC-5521**: 仕様の`IERC_5521`インターフェース（`setNode`・`referringOf`・`referredOf`・`createdTimestampOf`と`UpdateNode`イベント）を実装し、`supportsInterface(0x74342b55)`にtrueを返す。その中でNOROSIのルールを課す: 同一コントラクト内の親はミント時の1つで変更できず、ミント時の`UpdateNode`は新しいトークンの分だけを出す（親の変化は`ReferenceCreated`・`RefCountUpdated`で知らせる）。仕様のもう一方のインターフェース`TargetContract`（他のコントラクトが「あなたのトークンを参照した」と書き込む通知）は意図して実装せず、そのID `0x40997a20`にはfalseを返す。仕様の参照実装を相手にした相互運用テストは`test/ERC5521.interop.test.ts`
 - **ERC-4906**: メタデータ更新イベント
 
 ---
@@ -50,7 +50,7 @@ graph TD
 
     %% Libraries
     DateTime[DateTime.sol]
-    NOROSIFont[NOROSIFont.sol]
+    NOROSIIcons[NOROSIIcons.sol]
     GeoMath[GeoMath.sol]
     GeoMetadata[GeoMetadata.sol]
     SSTORE2[SSTORE2.sol]
@@ -65,22 +65,21 @@ graph TD
     IERC4906[IERC4906.sol]
 
     %% Dependencies
-    GeoNFT -->|uses| IFumi
     GeoNFT -->|uses| IGeoMath
-    GeoNFT -->|uses| IGeoMetadata
+    GeoNFT -->|"renderer (swappable until locked)"| IGeoMetadata
     GeoNFT -->|uses| SSTORE2
     GeoNFT -->|uses| SafeCall
     GeoNFT -->|implements| IERC5521
     GeoNFT -->|implements| IERC4906
 
     Fumi -->|uses| IDateTime
-    Fumi -->|uses| NOROSIFont
+    Fumi -->|uses| NOROSIIcons
     Fumi -->|implements| IFumi
 
     DateTime -->|implements| IDateTime
     GeoMath -->|implements| IGeoMath
     GeoMetadata -->|implements| IGeoMetadata
-    GeoMetadata -->|uses| SafeCall
+    GeoMetadata -->|uses| IFumi
 
     %% Deployment Order
     IFumi -.->|deployed| Fumi
@@ -89,15 +88,15 @@ graph TD
     IDateTime -.->|deployed| DateTime
 
     DateTime -.->|address| Fumi
-    NOROSIFont -.->|address| Fumi
-    Fumi -.->|address| GeoNFT
+    NOROSIIcons -.->|address| Fumi
+    Fumi -.->|address| GeoMetadata
     GeoMath -.->|address| GeoNFT
     GeoMetadata -.->|address| GeoNFT
 
     style GeoNFT fill:#e1f5ff,stroke:#0288d1,stroke-width:3px
     style Fumi fill:#fff9c4,stroke:#f57f17,stroke-width:2px
     style DateTime fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px
-    style NOROSIFont fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px
+    style NOROSIIcons fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px
     style GeoMath fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px
     style GeoMetadata fill:#f3e5f5,stroke:#7b1fa2,stroke-width:1px
     style SSTORE2 fill:#e8f5e9,stroke:#388e3c,stroke-width:1px
@@ -112,28 +111,27 @@ graph TD
 │                         (Main NFT)                              │
 │                                                                 │
 │  ・ERC-721 + Enumerable                                         │
-│  ・ERC-5521 (Referable NFT)                                     │
+│  ・ERC-5521 references (IERC_5521 interface)                    │
 │  ・ERC-4906 (Metadata Update)                                   │
 │  ・EIP-712 (Signed Minting)                                     │
 └───────────┬──────────────┬────────────┬───────────┬────────────┘
             │              │            │           │
-            ▼              ▼            ▼           ▼
-    ┌───────────┐  ┌──────────┐  ┌──────────┐  ┌─────────┐
-    │   Fumi    │  │ GeoMath  │  │GeoMetadata│  │ SSTORE2 │
-    │  (SVG)    │  │(Distance)│  │ (Format) │  │ (Text)  │
-    └─────┬─────┘  └──────────┘  └────┬─────┘  └─────────┘
-          │                            │
-          ▼                            ▼
-    ┌──────────┐              ┌──────────────┐
-    │ DateTime │              │SafeExternal  │
-    │(Convert) │              │Call (Safe)   │
-    └──────────┘              └──────────────┘
-          ▲
-          │
+            ▼              ▼            ▼
+    ┌───────────┐  ┌──────────┐  ┌─────────┐
+    │GeoMetadata│  │ GeoMath  │  │ SSTORE2 │
+    │(renderer) │  │(Distance)│  │ (Text)  │
+    └─────┬─────┘  └──────────┘  └─────────┘
+          │  tokenURI / contractURI を組み立てる（オーナーが差し替え可能、lockRenderer で固定）
+          ▼
     ┌───────────┐
-    │NOROSIFont │
-    │  (Font)   │
-    └───────────┘
+    │   Fumi    │
+    │  (SVG)    │
+    └──┬─────┬──┘
+       ▼     ▼
+┌──────────┐ ┌────────────┐
+│ DateTime │ │NOROSIIcons │
+│(Convert) │ │(Icon paths)│
+└──────────┘ └────────────┘
 ```
 
 ### レイヤー構造
@@ -144,7 +142,7 @@ graph TD
 ├─────────────────────────────────────────┤
 │    Layer 3: Logic (Business Logic)      │  ← Fumi.sol, GeoMath.sol, GeoMetadata.sol
 ├─────────────────────────────────────────┤
-│    Layer 2: Data (Resources)            │  ← NOROSIFont.sol, DateTime.sol
+│    Layer 2: Data (Resources)            │  ← NOROSIIcons.sol, DateTime.sol
 ├─────────────────────────────────────────┤
 │    Layer 1: Utilities (Libraries)       │  ← SSTORE2.sol, SafeExternalCall.sol
 └─────────────────────────────────────────┘
@@ -161,7 +159,7 @@ graph TD
 **機能**:
 
 - 地理座標（緯度・経度・標高）をTokenIDにエンコード
-- ERC-5521による双方向トークン参照関係の管理
+- ERC-5521（`IERC_5521`）によるトークン参照関係の管理。同一コントラクト内の親子の初期参照は双方に記録し、外部NFTへの参照は参照する側にだけ記録する。外部コントラクトからの被参照通知（`TargetContract`）は実装しない
 - EIP-712署名を用いたガスレスミント
 - ハイブリッドテキストストレージ（インライン/SSTORE2）
 - 4レベルH3ジオスパーシャルインデックス（r6, r8, r10, r12）
@@ -169,10 +167,10 @@ graph TD
 **主要な状態変数**:
 
 ```solidity
-// External Contracts (immutable)
-IFumi public immutable fumi;          // SVG生成コントラクト
-IGeoMath public immutable geoMath;    // 距離計算コントラクト
-IGeoMetadata public immutable geoMetadata; // メタデータフォーマットコントラクト
+// External Contracts
+IGeoMath private immutable geoMath;   // 距離計算コントラクト（固定）
+address public renderer;              // tokenURI / contractURI を作る IGeoMetadata（差し替え可能）
+bool public rendererLocked;           // lockRenderer() 後は true。以後 renderer は変えられない
 
 // Geographic Data
 mapping(uint256 => string) private _h3r6;     // H3解像度6
@@ -186,9 +184,11 @@ mapping(uint256 => uint256) private _tokenColorIndexes;   // 色インデック�
 mapping(uint256 => uint256) private _tokenTrees;          // ツリータイプ
 mapping(uint256 => uint256) private _tokenGenerations;    // 世代番号
 
-// Reference System (ERC-5521)
-mapping(uint256 => Reference[]) private _tokenReferences;
-mapping(address => mapping(uint256 => uint256[])) private _referredBy;
+// Reference System (ERC-5521 IERC_5521)
+mapping(address => mapping(uint256 => address[])) private _referringKeys;
+mapping(address => mapping(uint256 => mapping(address => uint256[]))) private _referringValues;
+mapping(address => mapping(uint256 => address[])) private _referredKeys;
+mapping(address => mapping(uint256 => mapping(address => uint256[]))) private _referredValues;
 
 // Text Storage (Hybrid)
 mapping(uint256 => string) private _texts;                // インライン (≤54 bytes)
@@ -229,9 +229,9 @@ function decodeTokenId(uint256 tokenId) public view returns (DecodedTokenData me
 // メタデータ
 function tokenURI(uint256 tokenId) public view override returns (string memory);
 
-// ERC-5521
+// 参照 (ERC-5521 の IERC_5521)
 function referredOf(address contractAddr, uint256 tokenId)
-    external view returns (address[] memory, uint256[] memory);
+    external view returns (address[] memory, uint256[][] memory);
 ```
 
 **継承チェーン**:
@@ -240,7 +240,7 @@ function referredOf(address contractAddr, uint256 tokenId)
 GeoRelationalNFT
 ├─ ERC721 (OpenZeppelin)
 ├─ ERC721Enumerable (OpenZeppelin)
-├─ IERC5521 (Custom)
+├─ IERC5521 (ERC-5521 仕様の IERC_5521 と同一)
 ├─ IERC4906 (Custom)
 ├─ Ownable (OpenZeppelin)
 ├─ Pausable (OpenZeppelin)
@@ -279,9 +279,9 @@ bytes constant SINE_LUT = hex"0000010203050608...";
 **コンストラクタ依存**:
 
 ```solidity
-constructor(address _datetimeAddress, address _norosiFontAddress) {
+constructor(address _datetimeAddress, address _iconsAddress) {
   datetime = IDateTime(_datetimeAddress);
-  norosiFont = IFont(_norosiFontAddress);
+  icons = INOROSIIcons(_iconsAddress);
 }
 ```
 
@@ -298,7 +298,7 @@ function tokenSVG(TokenSVGParams memory params) external view returns (string me
 - ✅ フェード係数の事前計算と再利用
 - ✅ スタック深度エラー回避のための関数分割
 
-**コントラクトサイズ**: ~12 KB
+**コントラクトサイズ**: ~22 KB（ことばをマスに並べる処理とエスケープを含む）
 
 ---
 
@@ -311,8 +311,10 @@ function tokenSVG(TokenSVGParams memory params) external view returns (string me
 **機能**:
 
 - 2点間の距離をメートル単位で計算
-- テイラー級数近似による高速化: `cos(x) ≈ 1 - x²/2`
-- 緯度による距離補正
+- 大圏距離（Haversineの公式）。地球上のどの2点でも、浮動小数点で計算した値との差は1m以内。座標が違う2点は最低1m
+- 球の半径は6,371,000m。アプリがリレーの範囲を判定する式（`haversineDistance`）と同じ
+- 経度差は日付変更線で折り返す（179.9°E → 179.9°W は0.2°）
+- 照合テスト: `test/libraries/GeoMath.test.ts`（乱数で作った地点の組、極、日付変更線、地球の裏側）
 
 **主要な関数**:
 
@@ -328,9 +330,9 @@ function calculateDistance(
 **計算式**:
 
 ```
-緯度差による距離: deltaLat × 111,132 meters/degree
-経度差による距離: deltaLon × 111,132 × cos(avgLat) meters/degree
-総距離: √(latDist² + lonDist²)
+a = sin²(Δφ/2)·cos²(Δλ/2) + cos²(σ/2)·sin²(Δλ/2)   （σ = φ1 + φ2。Δλ は 180° を超えたら 360° − Δλ）
+b = cos²(Δφ/2)·cos²(Δλ/2) + sin²(σ/2)·sin²(Δλ/2)   （b = 1 − a を、引き算なしで求める）
+距離 = 2 × 6,371,000m × （a ≤ b なら asin √a、そうでなければ π/2 − asin √b）
 ```
 
 **コントラクトサイズ**: ~2 KB
@@ -344,10 +346,10 @@ function calculateDistance(
 **機能**:
 
 - 座標文字列のフォーマット（適切な小数点表示）
-- 標高の地形分類（海底、平地、山岳など）
+- 標高の地形分類（海面下、平地、山岳など）
 - 距離のkm変換と小数点表示
 - 属性配列の生成
-- レアリティ計算（極地、極端な標高など）
+- このトークン自身の煙の波の数（Waves。Fumiに問い合わせる）と天気の名前（Weather）の属性。レア度の格付けはしない
 
 **主要な関数**:
 
@@ -383,29 +385,26 @@ struct MetadataResult {
 
 ---
 
-### 5. NOROSIFont.sol
+### 5. NOROSIIcons.sol
 
-**役割**: NOROSI ブランドカスタムフォントの提供
+**役割**: 天気アイコンの輪郭を SVG のパスデータとして提供する
+
+**なぜフォントではないのか（Issue #426）**: V1 は天気アイコンを、SVG に埋め込んだ WOFF2 フォント（`NOROSIFont`）の 1 文字として描いていた。手で貼った base64 が 2 文字ずれていてブラウザが読み込めず、V1 ではアイコンが表示されない。V2 は同じ輪郭を `<path>` で描くので、表示する側がフォントを読み込む必要がない（OpenSea のように SVG を PNG に変換する場合も同じ）。
 
 **機能**:
 
-- `Norosi-Regular.woff2` (4040バイト) のBase64エンコード版を保存
-- SVG内で使用するためのData URI形式で提供
+- `iconPath(colorIndex)`: colorIndex 0〜12 のパスデータ（`d` 属性）を返す。13（天気の記録なし）はアイコンなしで `""`。画像はほかの天気と同じに描かれ、アイコンだけが出ない
+- 座標はフォントの単位（1000 / em、y は上向き）の整数。Fumi 側が `transform="matrix(.02 0 0 -.02 152 38)"` で 20px に縮小して配置する
 
-**定数**:
+**生成物（手で編集しない）**:
 
-```solidity
-string public constant font =
-    "data:application/font-woff2;charset=utf-8;base64,d09GMk9UVE8AAA/IAAk...";
+```bash
+cd packages/contracts && pnpm generate:icons   # fonts/Norosi-Regular.otf → contracts/libraries/NOROSIIcons.sol
 ```
 
-**ファイル情報**:
+`test/libraries/NOROSIIcons.test.ts` が、フォントから作り直したパスと、チェックイン済みのファイル・配備したコントラクトの返り値を照合する。
 
-- 元のファイル: `Norosi-Regular.woff2` (4040 bytes)
-- Base64エンコード後: 5388 characters
-- フォーマット: WOFF2 (Web Open Font Format 2)
-
-**コントラクトサイズ**: ~11 KB
+**コントラクトサイズ**: ~17.9 KB
 
 ---
 
@@ -504,7 +503,7 @@ library SafeExternalCall {
 
 ---
 
-## インタ��フェース
+## インターフェース
 
 ### IFumi.sol
 
@@ -577,21 +576,34 @@ interface IDateTime {
 
 ### IERC5521.sol
 
-ERC-5521 (Referable NFT) の標準インターフェース。
+ERC-5521 (Referable NFT) 仕様の`IERC_5521`と同一のインターフェース（関数5つとイベント1つ。何も足さない）。そのため`type(IERC5521).interfaceId`は仕様のERC-165 ID `0x74342b55`になる（`test/interfaces/IERC5521.test.ts`で固定）。`setNodeReferring`・`setNodeReferred`はGeoRelationalNFT独自の公開関数で、このインターフェースには含めない。仕様の`TargetContract`の`setNodeReferredExternal(address,uint256,uint256[])`は、GeoRelationalNFTでは常にrevertする。
 
 ```solidity
-interface IERC5521 {
+interface IERC5521 is IERC165 {
   event UpdateNode(
-    address indexed contractAddr,
     uint256 indexed tokenId,
-    address[] referAddresses,
-    uint256[] referTokenIds
+    address indexed owner,
+    address[] _address_referringList,
+    uint256[][] _tokenIds_referringList,
+    address[] _address_referredList,
+    uint256[][] _tokenIds_referredList
   );
 
-  function referredOf(
-    address contractAddr,
+  function setNode(
+    uint256 tokenId,
+    address[] memory addresses,
+    uint256[][] memory tokenIds
+  ) external;
+  function referringOf(
+    address _address,
     uint256 tokenId
-  ) external view returns (address[] memory, uint256[] memory);
+  ) external view returns (address[] memory, uint256[][] memory);
+  function referredOf(
+    address _address,
+    uint256 tokenId
+  ) external view returns (address[] memory, uint256[][] memory);
+  function createdTimestampOf(address _address, uint256 tokenId) external view returns (uint256);
+  function supportsInterface(bytes4 interfaceId) external view returns (bool);
 }
 ```
 
@@ -619,12 +631,13 @@ interface IERC4906 {
 ```
 1. DateTime.sol          (依存なし)
 2. GeoMath.sol          (依存なし)
-3. GeoMetadata.sol      (依存なし)
-4. NOROSIFont.sol       (依存なし)
+3. NOROSIIcons.sol      (依存なし)
    ↓
-5. Fumi.sol             (DateTime, NOROSIFont のアドレスが必要)
+4. Fumi.sol             (DateTime, NOROSIIcons のアドレスが必要)
    ↓
-6. GeoRelationalNFT.sol (Fumi, GeoMath, GeoMetadata のアドレスが必要)
+5. GeoMetadata.sol      (Fumi のアドレスが必要。tokenURI / contractURI を作る renderer)
+   ↓
+6. GeoRelationalNFT.sol (GeoMath, GeoMetadata のアドレスが必要)
 ```
 
 ### デプロイスクリプト
@@ -634,33 +647,18 @@ interface IERC4906 {
 ```bash
 # Amoy テストネットにデプロイ
 npx hardhat run scripts/deploy.ts --network amoy
-
-# Sepolia テストネットにデプロイ
-npx hardhat run scripts/deploy.ts --network sepolia
 ```
 
-### 最新デプロイ（V3.6.0 - 2026年1月15日）
+Polygon Mainnet は [DEPLOYMENT.md](./DEPLOYMENT.md)（Ledger 署名、owner 鍵を `.env` に置かない）の手順で行います。
 
-**ネットワーク**: Polygon Amoy Testnet (Chain ID: 80002)
+### 現在のデプロイ
 
-| Contract             | Address                                                                                                                         | 検証済み |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| DateTime             | [`0x1f1b048997b4fD43d626C2C8e9BAd7B145e8dADc`](https://amoy.polygonscan.com/address/0x1f1b048997b4fD43d626C2C8e9BAd7B145e8dADc) | ✅       |
-| GeoMath              | [`0x2ac4deA479c4cD4bEf8DE914292a28ed8072C49C`](https://amoy.polygonscan.com/address/0x2ac4deA479c4cD4bEf8DE914292a28ed8072C49C) | ✅       |
-| GeoMetadata          | [`0x4A133055Cb52Ea24eEEf99E61D2Bd8396e16cF8b`](https://amoy.polygonscan.com/address/0x4A133055Cb52Ea24eEEf99E61D2Bd8396e16cF8b) | ✅       |
-| NOROSIFont           | [`0x9147d833Ed4069F59Ba34e4d161c1fe8d6D5b4Ac`](https://amoy.polygonscan.com/address/0x9147d833Ed4069F59Ba34e4d161c1fe8d6D5b4Ac) | ✅       |
-| Fumi                 | [`0xe60b93f0412648F777Fa0519Edf6847317bCfB0F`](https://amoy.polygonscan.com/address/0xe60b93f0412648F777Fa0519Edf6847317bCfB0F) | ✅       |
-| **GeoRelationalNFT** | [`0x776Cd3f6FC7558d7e930a656288116ca1D242008`](https://amoy.polygonscan.com/address/0x776Cd3f6FC7558d7e930a656288116ca1D242008) | ✅       |
+どちらもこのパッケージのコード（V2）。
 
-**バージョン**: V3.6.0
-**テスト結果**: 225 passing tests
+- **Polygon Mainnet V2**（2026-11-20〜、本番）: [deployments/deployment-polygon-latest.json](./deployments/deployment-polygon-latest.json)。1つ前のV1（2026-06-08〜11-20、停止済み。490枚をV2に発行し直した）は [deployments/deployment-polygon-v1.json](./deployments/deployment-polygon-v1.json)
+- **Amoy V5.0**（2026-11-12〜、テストネット）: [deployments/deployment-amoy-latest.json](./deployments/deployment-amoy-latest.json)
 
-**修正（V3.6.0）**:
-
-- FumiMinted を ReferenceCreated の前に発行するよう修正
-- Subgraph で TokenReference エンティティが正しく作成されるように
-
-詳細は [DEPLOYMENT_2025-10-31.md](/DEPLOYMENT_2025-10-31.md) を参照してください。
+アドレスの一覧はルートの [README.md](../../README.md#-deployed-contracts) と [CLAUDE.md](../../CLAUDE.md) にあります。
 
 ---
 
@@ -724,7 +722,7 @@ packages/contracts/
 │   │   └── IERC4906.sol
 │   └── libraries/
 │       ├── DateTime.sol              # 日時変換
-│       ├── NOROSIFont.sol            # フォントデータ
+│       ├── NOROSIIcons.sol           # 天気アイコンのパス（生成物）
 │       ├── GeoMath.sol               # 距離計算
 │       ├── GeoMetadata.sol           # メタデータフォーマット
 │       ├── SSTORE2.sol               # ストレージ最適化
@@ -732,11 +730,11 @@ packages/contracts/
 ├── scripts/
 │   ├── deploy.ts                     # デプロイスクリプト
 │   ├── generate-svg-by-colorindex.ts # SVGサンプル生成
-│   ├── mint-yamanote-line.ts         # 山手線ミント
 │   └── mint-test-nfts.ts             # テストNFTミント
 ├── test/
 │   ├── Fumi.test.ts                  # Fumi テスト (51 tests)
-│   └── NOROSIFont.test.ts            # フォント テスト (12 tests)
+│   ├── Renderer.test.ts              # renderer の差し替え・固定、XML 検査
+│   └── libraries/NOROSIIcons.test.ts # アイコンのパスをフォントと照合
 ├── deployments/                      # デプロイ記録
 ├── artifacts/                        # コンパイル成果物（gitignore）
 ├── cache/                            # Hardhat キャッシュ（gitignore）

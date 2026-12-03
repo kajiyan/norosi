@@ -6,8 +6,7 @@ const ENV_ADDR = '0x1111111111111111111111111111111111111111';
 const ENV_ADDR_MIXED = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
 const ZERO = '0x0000000000000000000000000000000000000000';
 // Committed constants from src/constants.
-const AMOY_CONST = '0xE6039D476D85098A61Fc7aB60aB78439852C5B83';
-const SEPOLIA_CONST = '0x7b05Ae982330Ab9C3dBbaE47ec1AE8e7a32458b5';
+const AMOY_CONST = '0xFb6F2C0E530cc4D47a84f27eF2bCaF50e27c62C0';
 
 describe('getActiveContractAddress', () => {
   let restoreFns: Array<() => void>;
@@ -51,11 +50,6 @@ describe('getActiveContractAddress', () => {
   it('falls back to the Amoy constant when chain is Amoy and env is the zero sentinel', () => {
     setEnv({ NEXT_PUBLIC_CHAIN_ID: '80002', NEXT_PUBLIC_CONTRACT_ADDRESS: ZERO });
     expect(getActiveContractAddress()).toBe(AMOY_CONST);
-  });
-
-  it('falls back to the SEPOLIA constant on Sepolia (never blanket-Amoy → no cross-chain drift)', () => {
-    setEnv({ NEXT_PUBLIC_CHAIN_ID: '11155111', NEXT_PUBLIC_CONTRACT_ADDRESS: undefined });
-    expect(getActiveContractAddress()).toBe(SEPOLIA_CONST);
   });
 
   it('throws on mainnet (137) when env is unset (placeholder zero constant must not leak)', () => {

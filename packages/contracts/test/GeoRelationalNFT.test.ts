@@ -3,6 +3,7 @@ import { ethers } from 'hardhat';
 import { time } from '@nomicfoundation/hardhat-network-helpers';
 import { GeoRelationalNFT } from '../typechain-types';
 import { SignerWithAddress } from '@nomicfoundation/hardhat-ethers/signers';
+import { messageCells } from './helpers/xml';
 import { getH3FromMillionths } from './helpers/h3Helper';
 // Helper function to generate colorIndex from coordinates (0-13)
 function getColorIndex(lat: bigint, lon: bigint): number {
@@ -52,28 +53,26 @@ describe('GeoRelationalNFT', function () {
     geoMath = await GeoMathFactory.deploy();
     await geoMath.waitForDeployment();
 
-    // Deploy GeoMetadata contract
-    const GeoMetadataFactory = await ethers.getContractFactory('GeoMetadata');
-    geoMetadata = await GeoMetadataFactory.deploy();
-    await geoMetadata.waitForDeployment();
+    // Deploy NOROSIIcons contract
+    const NOROSIIconsFactory = await ethers.getContractFactory('NOROSIIcons');
+    const norosiIcons = await NOROSIIconsFactory.deploy();
+    await norosiIcons.waitForDeployment();
 
-    // Deploy NOROSIFont contract
-    const NOROSIFontFactory = await ethers.getContractFactory('NOROSIFont');
-    const norosiFont = await NOROSIFontFactory.deploy();
-    await norosiFont.waitForDeployment();
-
-    // Deploy Fumi contract with DateTime and NOROSIFont addresses
+    // Deploy Fumi contract with DateTime and NOROSIIcons addresses
     const FumiFactory = await ethers.getContractFactory('Fumi');
-    fumi = await FumiFactory.deploy(await dateTime.getAddress(), await norosiFont.getAddress());
+    fumi = await FumiFactory.deploy(await dateTime.getAddress(), await norosiIcons.getAddress());
     await fumi.waitForDeployment();
 
-    // Deploy GeoRelationalNFT with Fumi, GeoMath, and GeoMetadata addresses
+    // Deploy GeoMetadata (the renderer) with the Fumi address
+    const GeoMetadataFactory = await ethers.getContractFactory('GeoMetadata');
+    geoMetadata = await GeoMetadataFactory.deploy(await fumi.getAddress());
+    await geoMetadata.waitForDeployment();
+
+    // Deploy GeoRelationalNFT with GeoMath and the renderer (GeoMetadata)
     const GeoRelationalNFTFactory = await ethers.getContractFactory('GeoRelationalNFT');
     geoNFT = await GeoRelationalNFTFactory.deploy(
-      await fumi.getAddress(),
       await geoMath.getAddress(),
       await geoMetadata.getAddress(),
-      'amoy',
       owner.address, // Issue #151: default authorizedSigner = owner for backward-compat tests
       owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
       250, // Issue #187: 2.5%
@@ -257,17 +256,6 @@ describe('GeoRelationalNFT', function () {
           getH3FromMillionths(0n, MAX_LON + 1n),
         ),
       ).to.be.revertedWithCustomError(geoNFT, 'InvalidLongitude');
-    });
-
-    it('Should revert for tree exceeding 24 bits', async function () {
-      // Tree is managed internally, this test is no longer applicable
-      this.skip();
-    });
-
-    it('Should revert for TreeIndex exceeding 999 (max 1000 tokens per tree)', async function () {
-      // TreeIndex check happens in mintWithChain when it reaches 1000
-      // This would require minting 1000 tokens in the same tree, so we skip this test
-      this.skip();
     });
 
     it('Should handle maximum valid values', async function () {
@@ -530,10 +518,8 @@ describe('GeoRelationalNFT', function () {
       // contract, then mint two tokens on it for post-mint append tests.
       const GeoRelationalNFTFactory = await ethers.getContractFactory('GeoRelationalNFT');
       externalNFT = (await GeoRelationalNFTFactory.deploy(
-        await fumi.getAddress(),
         await geoMath.getAddress(),
         await geoMetadata.getAddress(),
-        'amoy',
         owner.address, // Issue #151: default authorizedSigner
         owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
         250, // Issue #187: 2.5%
@@ -1485,7 +1471,7 @@ describe('GeoRelationalNFT', function () {
         expect(refCount).to.equal(1);
       });
 
-      it('should emit DistanceRecorded event when minting with chain', async function () {
+      it('should emit ReferenceCreated event when minting with chain', async function () {
         // Mint parent token (generation 0)
         await geoNFT.mint(
           tokyoLat,
@@ -1499,8 +1485,8 @@ describe('GeoRelationalNFT', function () {
 
         const contractAddress = await geoNFT.getAddress();
 
-        // Mint child token with reference to parent - should emit DistanceRecorded
-        const tx = geoNFT.mintWithChain(
+        // Mint child token with reference to parent - should emit ReferenceCreated
+        const tx = await geoNFT.mintWithChain(
           [contractAddress],
           [parentId],
           osakaLat,
@@ -1510,9 +1496,15 @@ describe('GeoRelationalNFT', function () {
           'Child',
           getH3FromMillionths(osakaLat, osakaLon),
         );
+        const childId = await geoNFT.tokenByIndex(1);
+        const distance = await geoMath.calculateDistance(tokyoLat, tokyoLon, osakaLat, osakaLon);
 
-        // Check that ReferenceCreated event was emitted
-        await expect(tx).to.emit(geoNFT, 'ReferenceCreated');
+        // The subgraph builds TokenReference.distance, Token.totalDistance and
+        // Token.maxChildDistance from these four arguments, and skips the distance update
+        // unless the last one is true — so every argument is pinned, not just the event name.
+        await expect(tx)
+          .to.emit(geoNFT, 'ReferenceCreated')
+          .withArgs(childId, parentId, distance, true);
       });
 
       it('should emit a single RefCountUpdated event for the one self-parent', async function () {
@@ -1638,188 +1630,6 @@ describe('GeoRelationalNFT', function () {
         const gen2Id = await geoNFT.tokenByIndex(2);
 
         expect((await geoNFT.decodeTokenId(gen2Id)).generation).to.equal(2);
-      });
-
-      // SKIPPED: totalDistanceOf() is no longer a public function
-      // Distance is calculated internally but not exposed via a getter
-      // This functionality is still working but cannot be directly tested
-      it.skip('should calculate distance correctly', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        // Mint token at Tokyo
-        await geoNFT.mint(
-          tokyoLat,
-          tokyoLon,
-          getElevation(tokyoLat, tokyoLon),
-          getColorIndex(tokyoLat, tokyoLon),
-          'Tokyo',
-          getH3FromMillionths(tokyoLat, tokyoLon),
-        );
-        const tokenA = await geoNFT.tokenByIndex(0);
-
-        // Mint token at Osaka (approximately 400km from Tokyo)
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [tokenA],
-          osakaLat,
-          osakaLon,
-          getElevation(osakaLat, osakaLon),
-          getColorIndex(osakaLat, osakaLon),
-          'Osaka',
-          getH3FromMillionths(osakaLat, osakaLon),
-        );
-        const tokenB = await geoNFT.tokenByIndex(1);
-
-        const distance = await geoNFT.totalDistanceOf(tokenB);
-
-        // Expected distance: ~400km (400,000 meters)
-        // Allow 20% tolerance for calculation approximations
-        expect(distance).to.be.closeTo(400_000n, 100_000n);
-      });
-
-      // SKIPPED: totalDistanceOf() is no longer a public function
-      it.skip('should accumulate distance from parent', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        // Mint grandparent at Tokyo
-        await geoNFT.mint(
-          tokyoLat,
-          tokyoLon,
-          getElevation(tokyoLat, tokyoLon),
-          getColorIndex(tokyoLat, tokyoLon),
-          'Tokyo',
-          getH3FromMillionths(tokyoLat, tokyoLon),
-        );
-        const grandparent = await geoNFT.tokenByIndex(0);
-
-        // Mint parent at Osaka (~400km from Tokyo)
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [grandparent],
-          osakaLat,
-          osakaLon,
-          getElevation(osakaLat, osakaLon),
-          getColorIndex(osakaLat, osakaLon),
-          'Osaka',
-          getH3FromMillionths(osakaLat, osakaLon),
-        );
-        const parent = await geoNFT.tokenByIndex(1);
-
-        // Mint child at Kyoto (34.985370, 135.758767)
-        // Kyoto is ~50km from Osaka
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [parent],
-          34_985_370n,
-          135_758_767n,
-          getElevation(34_985_370n, 135_758_767n),
-          getColorIndex(34_985_370n, 135_758_767n),
-          'Kyoto',
-          getH3FromMillionths(34_985_370n, 135_758_767n),
-        );
-        const child = await geoNFT.tokenByIndex(2);
-
-        const parentDistance = await geoNFT.totalDistanceOf(parent);
-        const childDistance = await geoNFT.totalDistanceOf(child);
-
-        // Parent distance should be ~400km from grandparent
-        expect(parentDistance).to.be.closeTo(400_000n, 100_000n);
-
-        // Child distance should include parent's distance + ~50km more
-        expect(childDistance).to.be.gt(parentDistance);
-        expect(childDistance).to.be.closeTo(450_000n, 150_000n);
-      });
-
-      // SKIPPED: totalDistanceOf() is no longer a public function
-      it.skip('should accumulate distance from multiple references', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        // Mint two parent tokens at different locations
-        await geoNFT.mint(
-          tokyoLat,
-          tokyoLon,
-          getElevation(tokyoLat, tokyoLon),
-          getColorIndex(tokyoLat, tokyoLon),
-          'Parent1',
-          getH3FromMillionths(tokyoLat, tokyoLon),
-        );
-        const parent1 = await geoNFT.tokenByIndex(0);
-
-        await geoNFT.mint(
-          osakaLat,
-          osakaLon,
-          getElevation(osakaLat, osakaLon),
-          getColorIndex(osakaLat, osakaLon),
-          'Parent2',
-          getH3FromMillionths(osakaLat, osakaLon),
-        );
-        const parent2 = await geoNFT.tokenByIndex(1);
-
-        // Mint child referencing both parents
-        // Child is at Nagoya (35.181446, 136.906398)
-        await geoNFT.mintWithChain(
-          [contractAddress, contractAddress],
-          [parent1, parent2],
-          35_181_446n,
-          136_906_398n,
-          getElevation(35_181_446n, 136_906_398n),
-          getColorIndex(35_181_446n, 136_906_398n),
-          'Child',
-          getH3FromMillionths(35_181_446n, 136_906_398n),
-        );
-        const child = await geoNFT.tokenByIndex(2);
-
-        const distance = await geoNFT.totalDistanceOf(child);
-
-        // Distance should be sum of:
-        // - Nagoya to Tokyo (~260km)
-        // - Nagoya to Osaka (~150km)
-        // Total: ~410km
-        expect(distance).to.be.closeTo(410_000n, 150_000n);
-      });
-
-      // SKIPPED: refCountOf() is no longer a public function
-      it.skip('should update reference counts', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        // Mint parent
-        await geoNFT.mint(
-          tokyoLat,
-          tokyoLon,
-          getElevation(tokyoLat, tokyoLon),
-          getColorIndex(tokyoLat, tokyoLon),
-          'Parent',
-          getH3FromMillionths(tokyoLat, tokyoLon),
-        );
-        const parent = await geoNFT.tokenByIndex(0);
-
-        expect(await geoNFT.refCountOf(parent)).to.equal(0);
-
-        // Mint child1 referencing parent
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [parent],
-          osakaLat,
-          osakaLon,
-          getElevation(osakaLat, osakaLon),
-          getColorIndex(osakaLat, osakaLon),
-          'Child1',
-          getH3FromMillionths(osakaLat, osakaLon),
-        );
-        expect(await geoNFT.refCountOf(parent)).to.equal(1);
-
-        // Mint child2 referencing parent
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [parent],
-          tokyoLat + 5000n,
-          tokyoLon + 5000n,
-          getElevation(tokyoLat + 5000n, tokyoLon + 5000n),
-          getColorIndex(tokyoLat + 5000n, tokyoLon + 5000n),
-          'Child2',
-          getH3FromMillionths(tokyoLat + 5000n, tokyoLon + 5000n),
-        );
-        expect(await geoNFT.refCountOf(parent)).to.equal(2);
       });
 
       it("should revert if referenced token doesn't exist", async function () {
@@ -2368,157 +2178,6 @@ describe('GeoRelationalNFT', function () {
             .connect(owner)
             .setNodeReferring([contractAddress], childTokenId, [[parentId, otherTokenId]]),
         ).to.be.revertedWithCustomError(geoNFT, 'SelfContractReferenceImmutable');
-      });
-    });
-
-    describe('Distance Calculation', function () {
-      // SKIPPED: calculateDistance() is no longer a public function
-      it.skip('should calculate distance between two points', async function () {
-        // Tokyo to Osaka: approximately 400km
-        const distance = await geoNFT.calculateDistance(
-          35_658_584n,
-          139_745_438n, // Tokyo
-          34_693_738n,
-          135_502_165n, // Osaka
-        );
-
-        expect(distance).to.be.closeTo(400_000n, 100_000n);
-      });
-
-      // SKIPPED: calculateDistance() is no longer a public function
-      it.skip('should handle same location (zero distance)', async function () {
-        const lat = 35_658_584n;
-        const lon = 139_745_438n;
-
-        const distance = await geoNFT.calculateDistance(lat, lon, lat, lon);
-        expect(distance).to.equal(0);
-      });
-
-      // SKIPPED: calculateDistance() is no longer a public function
-      it.skip('should handle equator crossing', async function () {
-        // Singapore (1.352083, 103.819836) to Jakarta (-6.208763, 106.845599)
-        const distance = await geoNFT.calculateDistance(
-          1_352_083n,
-          103_819_836n,
-          -6_208_763n,
-          106_845_599n,
-        );
-
-        // Expected: approximately 900km
-        expect(distance).to.be.closeTo(900_000n, 100_000n);
-      });
-
-      // SKIPPED: calculateDistance() is no longer a public function
-      it.skip('should handle date line crossing', async function () {
-        // Test distance calculation across the international date line
-        // Note: Our equirectangular approximation doesn't handle date line wrapping
-        // This is a known limitation - it calculates the longer distance
-        const distance = await geoNFT.calculateDistance(
-          40_000_000n,
-          179_000_000n, // Near date line (east)
-          40_000_000n,
-          -179_000_000n, // Near date line (west)
-        );
-
-        // The calculation will compute the long way around (not optimal for date line)
-        // Just verify it returns a reasonable value
-        expect(distance).to.be.gt(0);
-      });
-    });
-
-    describe('Helper Functions', function () {
-      // SKIPPED: totalDistanceOf() is no longer a public function
-      it.skip('should return total distance for token', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        await geoNFT.mint(
-          35_000_000n,
-          139_000_000n,
-          getElevation(35_000_000n, 139_000_000n),
-          getColorIndex(35_000_000n, 139_000_000n),
-          'Parent',
-          getH3FromMillionths(35_000_000n, 139_000_000n),
-        );
-        const parent = await geoNFT.tokenByIndex(0);
-
-        // Generation 0 token should have 0 distance
-        expect(await geoNFT.totalDistanceOf(parent)).to.equal(0);
-
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [parent],
-          36_000_000n,
-          140_000_000n,
-          getElevation(36_000_000n, 140_000_000n),
-          getColorIndex(36_000_000n, 140_000_000n),
-          'Child',
-          getH3FromMillionths(36_000_000n, 140_000_000n),
-        );
-        const child = await geoNFT.tokenByIndex(1);
-
-        // Child should have accumulated distance
-        expect(await geoNFT.totalDistanceOf(child)).to.be.gt(0);
-      });
-
-      // SKIPPED: refCountOf() is no longer a public function
-      it.skip('should return reference count for token', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        await geoNFT.mint(
-          35_000_000n,
-          139_000_000n,
-          getElevation(35_000_000n, 139_000_000n),
-          getColorIndex(35_000_000n, 139_000_000n),
-          'Parent',
-          getH3FromMillionths(35_000_000n, 139_000_000n),
-        );
-        const parent = await geoNFT.tokenByIndex(0);
-
-        expect(await geoNFT.refCountOf(parent)).to.equal(0);
-
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [parent],
-          36_000_000n,
-          140_000_000n,
-          getElevation(36_000_000n, 140_000_000n),
-          getColorIndex(36_000_000n, 140_000_000n),
-          'Child',
-          getH3FromMillionths(36_000_000n, 140_000_000n),
-        );
-
-        expect(await geoNFT.refCountOf(parent)).to.equal(1);
-      });
-
-      // SKIPPED: generationOf() is no longer a public function - use decodeTokenId().generation instead
-      it.skip('should return generation for token via helper', async function () {
-        const contractAddress = await geoNFT.getAddress();
-
-        await geoNFT.mint(
-          35_000_000n,
-          139_000_000n,
-          getElevation(35_000_000n, 139_000_000n),
-          getColorIndex(35_000_000n, 139_000_000n),
-          'Parent',
-          getH3FromMillionths(35_000_000n, 139_000_000n),
-        );
-        const parent = await geoNFT.tokenByIndex(0);
-
-        expect(await geoNFT.generationOf(parent)).to.equal(0);
-
-        await geoNFT.mintWithChain(
-          [contractAddress],
-          [parent],
-          36_000_000n,
-          140_000_000n,
-          getElevation(36_000_000n, 140_000_000n),
-          getColorIndex(36_000_000n, 140_000_000n),
-          'Child',
-          getH3FromMillionths(36_000_000n, 140_000_000n),
-        );
-        const child = await geoNFT.tokenByIndex(1);
-
-        expect(await geoNFT.generationOf(child)).to.equal(1);
       });
     });
   });
@@ -3539,20 +3198,6 @@ describe('GeoRelationalNFT', function () {
         expect(await geoNFT.refCountOf(parentId)).to.equal(1);
       });
     });
-
-    describe('EIP-712 Domain', function () {
-      // NOTE: MINT_TYPEHASH and MINT_WITH_CHAIN_TYPEHASH are now private constants
-      // Their correctness is verified indirectly through signature verification tests
-      it.skip('should have correct MINT_TYPEHASH (now private)', async function () {
-        // typeHash is now private constant (EIP-712 best practice)
-        // Correctness is verified through signature verification in other tests
-      });
-
-      it.skip('should have correct MINT_WITH_CHAIN_TYPEHASH (now private)', async function () {
-        // typeHash is now private constant (EIP-712 best practice)
-        // Correctness is verified through signature verification in other tests
-      });
-    });
   });
 
   describe('Metadata Generation (Phase 6)', function () {
@@ -3961,19 +3606,22 @@ describe('GeoRelationalNFT', function () {
         const svg = await mintAndGetSvg(poc);
         // Raw `<script>` must not appear — would execute in unsafe SVG renderers
         expect(svg).to.not.include('<script>');
-        // The same payload must appear in escaped form
-        expect(svg).to.include('&lt;script&gt;');
-        expect(svg).to.include('&lt;/tspan&gt;');
+        // The same payload must appear in escaped form, one character per cell
+        expect(svg).to.include('>&lt;</tspan>');
+        expect(svg).to.include('>&gt;</tspan>');
+        expect(messageCells(svg)).to.equal(poc);
       });
 
       it('preserves Japanese characters and emoji untouched', async function () {
         const svg = await mintAndGetSvg('こんにちは🌅');
-        expect(svg).to.include('こんにちは🌅');
+        expect(messageCells(svg)).to.equal('こんにちは🌅');
       });
 
-      it('passes through normal ASCII printable text untouched', async function () {
+      it('passes through normal ASCII printable text (a space is an empty cell)', async function () {
         const svg = await mintAndGetSvg('Hello World 2026');
-        expect(svg).to.include('Hello World 2026');
+        // Each character is placed by its own coordinates; a space is a cell left empty
+        // (see Renderer.test.ts, "message layout").
+        expect(messageCells(svg)).to.equal('Hello·World·2026');
       });
 
       it('single-pass escapes pre-existing entity strings (no double-escape skip)', async function () {
@@ -3981,7 +3629,9 @@ describe('GeoRelationalNFT', function () {
         // so the user input "&amp;" becomes "&amp;amp;" — when an SVG renderer decodes it,
         // the visible glyphs are "&amp;" (i.e. what the user typed). This is correct.
         const svg = await mintAndGetSvg('&amp;');
-        expect(svg).to.include('&amp;amp;');
+        // One cell per character: the `&` is escaped, the rest of the user's "&amp;" is literal.
+        expect(svg).to.include('>&amp;</tspan>');
+        expect(messageCells(svg)).to.equal('&amp;');
       });
     });
 
@@ -4156,13 +3806,12 @@ describe('GeoRelationalNFT', function () {
         expect(distance.value).to.equal(0); // Origin token has no distance
       });
 
-      it('Should check Rarity attribute exists', async function () {
+      it('Should have no Rarity attribute (V2 describes the smoke instead)', async function () {
         const uri = await geoNFT.tokenURI(tokenId);
         const json = JSON.parse(Buffer.from(uri.split(',')[1], 'base64').toString());
 
-        const rarity = json.attributes.find((a: any) => a.trait_type === 'Rarity');
-        expect(rarity).to.exist;
-        expect(rarity.value).to.be.oneOf(['CMN', 'RARE', 'EPC', 'LGD', 'MTH']);
+        expect(json.attributes.find((a: any) => a.trait_type === 'Rarity')).to.equal(undefined);
+        expect(json.attributes.find((a: any) => a.trait_type === 'Waves')).to.exist;
       });
     });
 
@@ -4340,28 +3989,26 @@ describe('GeoRelationalNFT', function () {
       geoMath = await GeoMath.deploy();
       await geoMath.waitForDeployment();
 
-      // Deploy GeoMetadata library
-      const GeoMetadata = await ethers.getContractFactory('GeoMetadata');
-      geoMetadata = await GeoMetadata.deploy();
-      await geoMetadata.waitForDeployment();
-
-      // Deploy NOROSIFont
-      const NOROSIFontFactory = await ethers.getContractFactory('NOROSIFont');
-      const norosiFont = await NOROSIFontFactory.deploy();
-      await norosiFont.waitForDeployment();
+      // Deploy NOROSIIcons
+      const NOROSIIconsFactory = await ethers.getContractFactory('NOROSIIcons');
+      const norosiIcons = await NOROSIIconsFactory.deploy();
+      await norosiIcons.waitForDeployment();
 
       // Deploy Fumi
       const Fumi = await ethers.getContractFactory('Fumi');
-      fumi = await Fumi.deploy(await dateTime.getAddress(), await norosiFont.getAddress());
+      fumi = await Fumi.deploy(await dateTime.getAddress(), await norosiIcons.getAddress());
       await fumi.waitForDeployment();
+
+      // Deploy GeoMetadata (the renderer)
+      const GeoMetadata = await ethers.getContractFactory('GeoMetadata');
+      geoMetadata = await GeoMetadata.deploy(await fumi.getAddress());
+      await geoMetadata.waitForDeployment();
 
       // Deploy GeoRelationalNFT
       const GeoRelationalNFT = await ethers.getContractFactory('GeoRelationalNFT');
       geoNFT = await GeoRelationalNFT.deploy(
-        await fumi.getAddress(),
         await geoMath.getAddress(),
         await geoMetadata.getAddress(),
-        'amoy',
         owner.address, // Issue #151: default authorizedSigner
         owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
         250, // Issue #187: 2.5%
@@ -4435,29 +4082,10 @@ describe('GeoRelationalNFT', function () {
       });
 
       it('Should still support ERC5521 interface', async function () {
-        // Get actual interface ID
-        const IERC5521Interface = new ethers.Interface([
-          'function setNodeReferred(address[] memory addresses, uint256 tokenId, uint256[][] memory tokenIds) external',
-          'function setNodeReferredExternal(address _address, uint256 tokenId, uint256[][] memory tokenIds) external',
-          'function referringOf(address _address, uint256 tokenId) external view returns (address[] memory, uint256[][] memory)',
-          'function referredOf(address _address, uint256 tokenId) external view returns (address[] memory, uint256[][] memory)',
-          'function createdTimestampOf(address _address, uint256 tokenId) external view returns (uint256)',
-        ]);
-
-        // Calculate interface ID by XOR-ing function selectors
-        let interfaceId = 0;
-        for (const fragment of IERC5521Interface.fragments) {
-          if (fragment.type === 'function') {
-            const selector = IERC5521Interface.getFunction((fragment as any).name)!.selector;
-            interfaceId ^= parseInt(selector, 16);
-          }
-        }
-        // Convert to unsigned 32-bit integer
-        interfaceId = interfaceId >>> 0;
-        const ierc5521InterfaceId = '0x' + interfaceId.toString(16).padStart(8, '0');
-        console.log(`        Calculated IERC5521 interface ID: ${ierc5521InterfaceId}`);
-
-        expect(await geoNFT.supportsInterface(ierc5521InterfaceId)).to.be.true;
+        // The specification's IERC_5521 id (see test/ERC5521.interop.test.ts for how it is
+        // derived). This test used to XOR an arbitrary subset of functions, which is how the
+        // meaningless 0x9f585a87 ended up being advertised in V1.
+        expect(await geoNFT.supportsInterface('0x74342b55')).to.be.true;
       });
     });
 
@@ -4541,10 +4169,8 @@ describe('GeoRelationalNFT', function () {
         // Deploy a second GeoRelationalNFT contract to act as external
         const GeoRelationalNFT = await ethers.getContractFactory('GeoRelationalNFT');
         const externalNFT = await GeoRelationalNFT.deploy(
-          await fumi.getAddress(),
           await geoMath.getAddress(),
           await geoMetadata.getAddress(),
-          'amoy',
           owner.address, // Issue #151: default authorizedSigner
           owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
           250, // Issue #187: 2.5%
@@ -4820,12 +4446,8 @@ describe('GeoRelationalNFT', function () {
         // Deploy a second GeoRelationalNFT instance to use as external reference
         const GeoNFTFactory = await ethers.getContractFactory('GeoRelationalNFT');
         const externalNFT = await GeoNFTFactory.deploy(
-          await fumi.getAddress(),
           await geoMath.getAddress(),
-          await (await ethers.getContractFactory('GeoMetadata'))
-            .deploy()
-            .then((c) => c.getAddress()),
-          'amoy',
+          await geoMetadata.getAddress(),
           owner.address, // Issue #151: default authorizedSigner
           owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
           250, // Issue #187: 2.5%
@@ -4881,7 +4503,7 @@ describe('GeoRelationalNFT', function () {
     it('still advertises ERC-165 / ERC-721 / ERC-5521 / ERC-4906 after the change', async function () {
       expect(await geoNFT.supportsInterface('0x01ffc9a7')).to.be.true; // ERC-165
       expect(await geoNFT.supportsInterface('0x80ac58cd')).to.be.true; // ERC-721
-      expect(await geoNFT.supportsInterface('0x9f585a87')).to.be.true; // ERC-5521
+      expect(await geoNFT.supportsInterface('0x74342b55')).to.be.true; // ERC-5521 (IERC_5521)
       expect(await geoNFT.supportsInterface('0x49064906')).to.be.true; // ERC-4906
     });
 
@@ -4969,10 +4591,8 @@ describe('GeoRelationalNFT', function () {
       const Factory = await ethers.getContractFactory('GeoRelationalNFT');
       await expect(
         Factory.deploy(
-          await fumi.getAddress(),
           await geoMath.getAddress(),
           await geoMetadata.getAddress(),
-          'amoy',
           owner.address,
           ethers.ZeroAddress,
           250,
@@ -4984,10 +4604,8 @@ describe('GeoRelationalNFT', function () {
       const Factory = await ethers.getContractFactory('GeoRelationalNFT');
       await expect(
         Factory.deploy(
-          await fumi.getAddress(),
           await geoMath.getAddress(),
           await geoMetadata.getAddress(),
-          'amoy',
           owner.address,
           owner.address,
           10001,
@@ -4998,10 +4616,8 @@ describe('GeoRelationalNFT', function () {
     it('constructor sets the initial royalty receiver + bps and emits RoyaltyUpdated', async function () {
       const Factory = await ethers.getContractFactory('GeoRelationalNFT');
       const fresh = await Factory.deploy(
-        await fumi.getAddress(),
         await geoMath.getAddress(),
         await geoMetadata.getAddress(),
-        'amoy',
         owner.address,
         addr2.address,
         750,
@@ -5351,10 +4967,8 @@ describe('GeoRelationalNFT', function () {
       // External NFT contract with one minted token.
       const Factory = await ethers.getContractFactory('GeoRelationalNFT');
       externalNFT = (await Factory.deploy(
-        await fumi.getAddress(),
         await geoMath.getAddress(),
         await geoMetadata.getAddress(),
-        'amoy',
         owner.address, // Issue #151: default authorizedSigner
         owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
         250, // Issue #187: 2.5%
@@ -5688,10 +5302,8 @@ describe('GeoRelationalNFT', function () {
       // collision" precondition for D3.
       const GeoRelationalNFTFactory = await ethers.getContractFactory('GeoRelationalNFT');
       externalNFT = (await GeoRelationalNFTFactory.deploy(
-        await fumi.getAddress(),
         await geoMath.getAddress(),
         await geoMetadata.getAddress(),
-        'amoy',
         owner.address, // Issue #151: default authorizedSigner
         owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
         250, // Issue #187: 2.5%
@@ -5727,7 +5339,7 @@ describe('GeoRelationalNFT', function () {
     // ===== D2: setNodeReferredExternal always reverts =====
     it('D2: setNodeReferredExternal always reverts with ExternalNotificationUnsupported', async function () {
       await expect(
-        geoNFT.setNodeReferredExternal(addr2.address, 1n, [[1n]]),
+        geoNFT.setNodeReferredExternal(addr2.address, 1n, [1n]),
       ).to.be.revertedWithCustomError(geoNFT, 'ExternalNotificationUnsupported');
     });
 
@@ -5769,20 +5381,59 @@ describe('GeoRelationalNFT', function () {
       await expect(geoNFT.setNodeReferring([probeAddr], localL, [[1n]])).to.not.be.reverted;
     });
 
-    // ===== D4b: gas-budget split — ownerOf burn exceeds 5k cap =====
-    it('D4b: ownerOf burning ~7k gas exceeds the EXTERNAL_OWNER_OF_GAS=5000 cap → ExternalTokenNotFound', async function () {
+    // ===== D4b: one ownerOf budget for the write check and isReferenceValid =====
+    it('D4b: an ownerOf that needs ~12k gas can be referenced, one that needs ~20k cannot — and isReferenceValid agrees both times', async function () {
       const ProbeFactory = await ethers.getContractFactory('GasBudgetProbe');
       const probe = await ProbeFactory.deploy();
       await probe.waitForDeployment();
-      // supportsInterface burn still well under 30k cap (passes validation).
-      // ownerOf burn 7k > 5k cap → OOG inside the probe → try/catch in
-      // _validateExternalTokens raises ExternalTokenNotFound.
-      await probe.setBudgets(15_000, 7_000);
-
       const probeAddr = await probe.getAddress();
+
+      // ~12k: more than the 5,000 the write check used to hand over (an ERC721A-style
+      // collection needs this much for a token a few places into its minted batch), within
+      // the shared OWNER_PROBE_GAS_LIMIT = 15,000.
+      await probe.setBudgets(15_000, 12_000);
+      expect(await geoNFT.isReferenceValid(probeAddr, 1n)).to.equal(true);
+      await expect(geoNFT.setNodeReferring([probeAddr], localL, [[1n]])).to.not.be.reverted;
+
+      // ~20k: over the budget → OOG inside the probe → ExternalTokenNotFound, and
+      // isReferenceValid says the same.
+      await probe.setBudgets(15_000, 20_000);
+      expect(await geoNFT.isReferenceValid(probeAddr, 1n)).to.equal(false);
       await expect(
         geoNFT.setNodeReferring([probeAddr], localL, [[1n]]),
       ).to.be.revertedWithCustomError(geoNFT, 'ExternalTokenNotFound');
+    });
+
+    // ===== D4c: both checks find the target in the same state =====
+    it('D4c: a token whose ownerOf is only affordable after the ERC-165 call (an NFT behind a proxy) is recorded AND reported valid', async function () {
+      const nft = await (await ethers.getContractFactory('WarmStorageNft')).deploy();
+      const nftAddr = await nft.getAddress();
+      // The write check always asked ERC-165 first, so it could record this token;
+      // isReferenceValid used to ask ownerOf cold (≈17k > 15k) and called it invalid.
+      await expect(geoNFT.setNodeReferring([nftAddr], localL, [[1n]])).to.not.be.reverted;
+      expect(await geoNFT.isReferenceValid(nftAddr, 1n)).to.equal(true);
+    });
+
+    // ===== D4d: an answer of the wrong shape is "no" for both, with a named error =====
+    it('D4d: no ERC-165, an answer with no data, or a zero owner is refused by the write check and by isReferenceValid alike', async function () {
+      for (const [name, error] of [
+        ['NoErc165Nft', 'NoERC165Support'], // ownerOf answers, supportsInterface does not exist
+        ['SilentContract', 'NoERC165Support'], // every call "succeeds" with no data
+        ['SilentOwnerOfNft', 'ExternalTokenNotFound'], // ERC-165 fine, ownerOf returns no data
+        ['ZeroOwnerNft', 'ExternalTokenNotFound'], // ownerOf answers 0x0: nobody owns it
+      ]) {
+        const target = await (await ethers.getContractFactory(name)).deploy();
+        const addr = await target.getAddress();
+        // isReferenceValid used to say true for all four: it only looked at whether the
+        // ownerOf call succeeded. The write check reverted without any reason for the two
+        // silent ones (a typed call fails to decode an empty answer outside its try/catch),
+        // and accepted the zero owner (ERC-721: a token of the zero address does not exist).
+        expect(await geoNFT.isReferenceValid(addr, 1n), name).to.equal(false);
+        await expect(
+          geoNFT.setNodeReferring([addr], localL, [[1n]]),
+          name,
+        ).to.be.revertedWithCustomError(geoNFT, error);
+      }
     });
   });
 
@@ -6307,10 +5958,8 @@ describe('GeoRelationalNFT', function () {
       const Factory = await ethers.getContractFactory('GeoRelationalNFT');
       await expect(
         Factory.deploy(
-          await fumi.getAddress(),
           await geoMath.getAddress(),
           await geoMetadata.getAddress(),
-          'amoy',
           ethers.ZeroAddress,
           owner.address, // Issue #187: valid royalty args (constructor reverts on the signer check first)
           250,
@@ -6322,10 +5971,8 @@ describe('GeoRelationalNFT', function () {
     it('A5: constructor sets authorizedSigner storage to the initialAuthorizedSigner arg', async function () {
       const Factory = await ethers.getContractFactory('GeoRelationalNFT');
       const fresh = await Factory.deploy(
-        await fumi.getAddress(),
         await geoMath.getAddress(),
         await geoMetadata.getAddress(),
-        'amoy',
         addr2.address,
         owner.address, // Issue #187: ERC-2981 royalty receiver (tests)
         250,
@@ -6371,10 +6018,8 @@ describe('GeoRelationalNFT', function () {
       const fumiAddress = await fumi.getAddress();
       await expect(
         Factory.deploy(
-          fumiAddress,
           await geoMath.getAddress(),
           await geoMetadata.getAddress(),
-          'amoy',
           fumiAddress, // ← contract address as _initialAuthorizedSigner
           owner.address, // Issue #187: valid royalty args (constructor reverts on the signer EOA check first)
           250,

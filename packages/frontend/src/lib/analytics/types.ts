@@ -10,7 +10,6 @@
 export interface PageViewParams {
   page_path: string;
   page_title: string;
-  participant_id?: string;
 }
 
 export interface WalletConnectedParams {
@@ -134,8 +133,6 @@ export interface NorosiConfigParams {
   chain_id: number;
   network: string;
   contract_address: string;
-  participant_id?: string;
-  experiment_condition?: string;
 }
 
 export interface UserStateUpdateParams {
@@ -179,14 +176,6 @@ export interface NorosiEventMap {
   norosi_config: NorosiConfigParams;
   user_state_update: UserStateUpdateParams;
 }
-
-/**
- * Type-safe tracking function signature.
- */
-export type TrackEvent = <K extends keyof NorosiEventMap>(
-  eventName: K,
-  params: NorosiEventMap[K],
-) => void;
 
 /**
  * Extend Window to include dataLayer for GTM.

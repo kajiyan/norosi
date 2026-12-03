@@ -1,13 +1,14 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import React, { memo, useMemo } from 'react';
-import Link from 'next/link';
+import { Link } from '@/i18n/navigation';
 import { Token } from '@/types';
 import { Genkouyoushi } from '../../Genkouyoushi';
 import { IconButton } from '@/components/ui/IconButton';
 import { BranchIcon, EyesIcon, TelescopeIcon, QuoteIcon, NorosiLogo } from '@/components/ui/Icons';
 import { WeatherIcon } from '@/components/ui/WeatherIcon';
-import type { WeatherCondition } from '@/lib/weatherTokens';
+import { isValidWeatherColorIndex } from '@/config/gpsConfig';
 import { formatTokenId } from '@/lib/formatTokenId';
 import { formatDistanceFromMeters } from '@/lib/formatDistance';
 import { formatMintTimestamp } from '@/lib/date';
@@ -29,12 +30,11 @@ interface ReferredByCardProps {
  * - Footer: Date (Inter Bold 16px) + IconButtons (absolute positioned)
  */
 const ReferredByCardComponent: React.FC<ReferredByCardProps> = ({ token, chain, address }) => {
+  const t = useTranslations('Item.referredBy.aria');
   const displayTreeIndex = `#${formatTokenId(token.treeIndex)}`;
-  // Parse colorIndex to WeatherCondition (0-12), default to 0
-  const weatherId = Math.min(
-    12,
-    Math.max(0, parseInt(token.colorIndex, 10) || 0),
-  ) as WeatherCondition;
+  // 0–12 is a weather; 13 means "no weather recorded" (and an unreadable value says nothing
+  // either): no icon then, as on the item and collection screens — not the fog of 12.
+  const colorIndex = parseInt(token.colorIndex, 10);
   const displayRefCount = token.refCount || '0';
   const displayDistance = formatDistanceFromMeters(token.totalDistance);
   const displayDate = formatMintTimestamp(token.createdAt);
@@ -59,7 +59,9 @@ const ReferredByCardComponent: React.FC<ReferredByCardProps> = ({ token, chain, 
         <header className="referred-by-card__header">
           <span className="referred-by-card__brand">
             <NorosiLogo height={20} className="referred-by-card__logo" />
-            <WeatherIcon weatherId={weatherId} className="referred-by-card__weather-icon" />
+            {isValidWeatherColorIndex(colorIndex) && (
+              <WeatherIcon weatherId={colorIndex} className="referred-by-card__weather-icon" />
+            )}
           </span>
           <span className="referred-by-card__token-id">{displayTreeIndex}</span>
         </header>
@@ -89,7 +91,7 @@ const ReferredByCardComponent: React.FC<ReferredByCardProps> = ({ token, chain, 
               icon={<BranchIcon />}
               variant="default"
               size="md"
-              aria-label="View signal history"
+              aria-label={t('history')}
             >
               <Link href={historyUrl} />
             </IconButton>
@@ -98,7 +100,7 @@ const ReferredByCardComponent: React.FC<ReferredByCardProps> = ({ token, chain, 
               icon={<EyesIcon />}
               variant="default"
               size="md"
-              aria-label="View token details"
+              aria-label={t('details')}
             >
               <Link href={detailUrl} />
             </IconButton>

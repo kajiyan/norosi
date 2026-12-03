@@ -1,9 +1,16 @@
+import { useTranslations } from 'next-intl';
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useConfig, useSwitchChain } from 'wagmi';
 import type { Config } from 'wagmi';
 import { getAccount } from '@wagmi/core';
 import { BaseError } from 'viem';
 import { getChainId } from '@/lib/chain/chainUtils';
+import { createExternalStore } from '@/lib/externalStore';
+import {
+  beginMetaMaskRequest,
+  dismissMetaMaskHandoff,
+  retryMetaMaskHandoff,
+} from '@/lib/wallet/metaMaskHandoff';
 import { useToast } from '@/components/ui/Toast';
 
 /**
@@ -38,6 +45,13 @@ function hasErrorName(err: unknown, name: string): boolean {
 export const TARGET_CHAIN_SWITCH_TIMING = {
   REVERIFY_MS: 2_000,
   POLL_MS: 250,
+  /**
+   * Longest a switch request may hold the shared lock without the wallet answering or the
+   * connection reaching the target (a mobile deep link the browser dropped and the user
+   * never completed). Past it the lock opens with a "switch in your wallet" hint; the UI
+   * still flips by itself whenever the wallet does switch later.
+   */
+  WAIT_CEILING_MS: 60_000,
 } as const;
 
 /**
@@ -49,46 +63,47 @@ export const TARGET_CHAIN_SWITCH_TIMING = {
  * usable but its tap would be silently swallowed by the lock (Codex review on
  * f30aab4). Exposed to React via useSyncExternalStore.
  */
-const switchFlight = {
-  active: false,
-  listeners: new Set<() => void>(),
-  subscribe(listener: () => void): () => void {
-    switchFlight.listeners.add(listener);
-    return () => switchFlight.listeners.delete(listener);
-  },
-  getSnapshot(): boolean {
-    return switchFlight.active;
-  },
-  set(active: boolean): void {
-    if (switchFlight.active === active) return;
-    switchFlight.active = active;
-    for (const listener of [...switchFlight.listeners]) listener();
-  },
-};
+const switchFlight = createExternalStore(false);
+
+/**
+ * The one wallet request in flight for the app chain, kept across the ceiling: a tap after
+ * the ceiling waits on the SAME pending request (and brings the wallet forward again)
+ * instead of stacking a second prompt in the wallet.
+ */
+interface SwitchRequest {
+  target: number;
+  promise: Promise<unknown>;
+  pending: boolean;
+  /** MetaMask handoff token (beginMetaMaskRequest): the card for this request is ours to clear. */
+  handoff: number;
+}
+let inflight: SwitchRequest | null = null;
 
 /** @internal Test-only: clear the shared flight state between tests. */
 export function __resetSwitchFlightForTests(): void {
-  switchFlight.active = false;
-  switchFlight.listeners.clear();
+  switchFlight.reset();
+  inflight = null;
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Did the wagmi CONNECTION reach `target` within the re-check window? Reads
- * `getAccount(config).chainId` — the same source all wrong-network UI gates read
- * (header `chain.unsupported`, mint submit guard) — so "reached" and "UI
- * recovered" are the same fact. (Never use `getChainId(config)`: that is the
- * app-level `state.chainId`, a CONSTANT equal to the target under this app's
- * single-chain-per-stage config, so comparing it to the target is a tautology.)
+ * Did the wagmi CONNECTION reach `target` within `windowMs` (polling every POLL_MS while
+ * `alive()` holds)? Reads `getAccount(config).chainId` — the same source all wrong-network
+ * UI gates read (header `chain.unsupported`, mint submit guard) — so "reached" and "UI
+ * recovered" are the same fact. (Never use `getChainId(config)`: that is the app-level
+ * `state.chainId`, a CONSTANT equal to the target under this app's single-chain-per-stage
+ * config, so comparing it to the target is a tautology.) An infinite window polls until
+ * `alive()` turns false. ponytail: 250 ms poll; watchAccount(config) if it ever matters.
  */
 async function reachedTarget(
   config: Config,
   target: number,
   alive: () => boolean,
+  windowMs: number = TARGET_CHAIN_SWITCH_TIMING.REVERIFY_MS,
 ): Promise<boolean> {
-  const { REVERIFY_MS, POLL_MS } = TARGET_CHAIN_SWITCH_TIMING;
-  for (let waited = 0; waited < REVERIFY_MS; waited += POLL_MS) {
+  const { POLL_MS } = TARGET_CHAIN_SWITCH_TIMING;
+  for (let waited = 0; waited < windowMs; waited += POLL_MS) {
     if (!alive()) return false;
     if (getAccount(config).chainId === target) return true;
     await delay(POLL_MS);
@@ -127,6 +142,7 @@ export function useTargetChainSwitch(): UseTargetChainSwitchResult {
   const config = useConfig();
   const { switchChainAsync } = useSwitchChain();
   const { addToast } = useToast();
+  const t = useTranslations('Shell.network');
   const isSwitching = useSyncExternalStore(
     switchFlight.subscribe,
     switchFlight.getSnapshot,
@@ -145,17 +161,79 @@ export function useTargetChainSwitch(): UseTargetChainSwitchResult {
   }, []);
 
   const onSwitchNetwork = useCallback(async () => {
-    if (switchFlight.active) return;
+    if (switchFlight.getSnapshot()) return;
+    const target = getChainId();
+    // A stale wrong-network UI (a chainChanged still propagating): nothing to request, and
+    // a request now would only stack a second prompt in the wallet.
+    if (getAccount(config).chainId === target) return;
     switchFlight.set(true);
     const epoch = ++runEpochRef.current;
     const alive = () => mountedRef.current && epoch === runEpochRef.current;
-    const target = getChainId();
+    let ceilingTimer: ReturnType<typeof setTimeout> | undefined;
+    let request: SwitchRequest | null = null;
     try {
-      await switchChainAsync({ chainId: target });
-      // Resolved ⇒ the connector has synced the connection chain; UI flips itself.
+      request = inflight && inflight.target === target && inflight.pending ? inflight : null;
+      if (request) {
+        // Re-tap while the wallet still owes an answer (a dropped mobile deep link): this
+        // tap is the gesture the browser wanted, so bring the wallet forward again — for
+        // THIS request, not whichever card is in front.
+        retryMetaMaskHandoff(request.handoff);
+      } else {
+        const handoff = beginMetaMaskRequest();
+        const next: SwitchRequest = {
+          target,
+          promise: switchChainAsync({ chainId: target }),
+          pending: true,
+          handoff,
+        };
+        const settle = () => {
+          next.pending = false;
+          if (inflight === next) inflight = null;
+        };
+        next.promise.then(settle, settle);
+        inflight = request = next;
+      }
+      const switched = request.promise;
+      // A dropped mobile deep link can leave the SDK's answer pending forever, whether or
+      // not the wallet switched. So the wait ends on whichever comes first: the answer, the
+      // connection reaching the target, or the ceiling. Promise.race keeps a handler on
+      // `switched`, so an answer arriving later is inert here (a later tap waits on it
+      // again and classifies it). The poll stops when the wait does; it deliberately does
+      // not stop on unmount — the request, and the shared lock, outlive the instance.
+      let waiting = true;
+      const stopWaiting = () => {
+        waiting = false;
+      };
+      switched.then(stopWaiting, stopWaiting);
+      const outcome = await Promise.race([
+        switched.then(() => 'answered' as const),
+        // Infinite window: ends only on the target, or once `waiting` is off — by then the
+        // race has already settled.
+        reachedTarget(config, target, () => waiting, Number.POSITIVE_INFINITY).then(
+          () => 'reached' as const,
+        ),
+        new Promise<'ceiling'>((resolve) => {
+          ceilingTimer = setTimeout(
+            () => resolve('ceiling'),
+            TARGET_CHAIN_SWITCH_TIMING.WAIT_CEILING_MS,
+          );
+        }),
+      ]);
+      if (outcome === 'ceiling') {
+        stopWaiting();
+        if (alive()) addToast({ type: 'warning', message: t('switchInWallet') });
+      } else {
+        // 'answered' / 'reached' ⇒ the connection chain is the target; UI flips itself. The
+        // request is over for us even while the SDK's answer is still to come: a later tap
+        // (the wallet moved off the target again) must issue a NEW request, and the card
+        // for this one is done.
+        if (inflight === request) inflight = null;
+        dismissMetaMaskHandoff(request.handoff);
+      }
     } catch (err) {
+      if (request) dismissMetaMaskHandoff(request.handoff); // answered, with a rejection
       if (hasErrorName(err, 'SwitchChainNotSupportedError')) {
-        if (alive()) addToast({ type: 'warning', message: 'Switch networks in your wallet.' });
+        if (alive()) addToast({ type: 'warning', message: t('switchInWallet') });
         return;
       }
       if (hasErrorName(err, 'UserRejectedRequestError')) return; // user declined — silent
@@ -165,14 +243,12 @@ export function useTargetChainSwitch(): UseTargetChainSwitchResult {
       // an error if the connection genuinely did not reach the target.
       if (await reachedTarget(config, target, alive)) return;
       if (!alive()) return;
-      addToast({
-        type: 'error',
-        message: 'Could not switch networks. Switch networks in your wallet and try again.',
-      });
+      addToast({ type: 'error', message: t('switchFailed') });
     } finally {
+      clearTimeout(ceilingTimer);
       switchFlight.set(false);
     }
-  }, [config, switchChainAsync, addToast]);
+  }, [config, switchChainAsync, addToast, t]);
 
   return { onSwitchNetwork, isSwitching };
 }

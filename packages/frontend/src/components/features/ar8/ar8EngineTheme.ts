@@ -58,8 +58,9 @@ const STYLE_ID = 'norosi-ar8-engine-theme';
 
 // The app font stack (globals.css @theme --font-sans, inlined here because
 // Tailwind v4's `inline` theme does not emit a --font-sans custom property;
-// --font-inter IS defined on <html> by next/font).
-const FONT_SANS = `var(--font-inter), 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', sans-serif`;
+// --font-inter IS defined on <html> by next/font, --font-ja-lead by globals.css
+// on Japanese pages).
+const FONT_SANS = `var(--font-ja-lead,) var(--font-inter), 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Noto Sans JP', sans-serif`;
 
 const INK = '#57534e'; // stone-600 — the NOROSI border/ink colour
 const BODY_TEXT = '#6a7282'; // gray-500 — modal body copy (MintDialogContent)

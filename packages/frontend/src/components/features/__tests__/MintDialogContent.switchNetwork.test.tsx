@@ -12,21 +12,12 @@ import { configureStore } from '@reduxjs/toolkit';
 
 jest.mock('@/hooks', () => ({
   useEffectiveWeatherColorIndex: () => 1,
+  usePrefersReducedMotion: () => false,
   useNorosiDialogAnimation: () => ({
     shouldMountNorosi: false,
     isNorosiVisible: false,
     isColorReady: false,
     gradientColors: [],
-  }),
-  useNorosiScrollAnimation: () => ({
-    norosiRef: { current: null },
-    isNorosi2DReady: false,
-    hasInitialPosition: false,
-    hasAnimated: false,
-    setInitialPosition: jest.fn(),
-    startAnimation: jest.fn(),
-    reset: jest.fn(),
-    handleNorosi2DReady: jest.fn(),
   }),
 }));
 jest.mock('@/components/features/Norosi2D/Norosi2D', () => ({ Norosi2D: () => null }));
@@ -69,6 +60,7 @@ const relayBase = {
   isSubmitting: false,
   isOnChain: true,
   refTokenId: '123',
+  parentToken: null,
   parentColorIndex: 1,
   newColorIndex: 2,
   parentRefCount: 0,
@@ -103,8 +95,8 @@ describe('MintDialogContent — Switch network', () => {
     fireEvent.click(btn);
     expect(onSwitchNetwork).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
-    // 切替は位置情報と無関係なので aria-describedby を外す
-    expect(btn).not.toHaveAttribute('aria-describedby');
+    // 切替は位置情報と無関係なので、位置情報ではなく「ネットワークが違う」1行に結ぶ
+    expect(btn).toHaveAccessibleDescription('Switch your wallet to Polygon Amoy.');
   });
 
   it('canSubmit=false でも Switch network は押せる（メッセージ未確定でも切替可能）', () => {
@@ -144,7 +136,7 @@ describe('RelayMintDialogContent — Switch network', () => {
     fireEvent.click(btn);
     expect(onSwitchNetwork).toHaveBeenCalledTimes(1);
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(btn).not.toHaveAttribute('aria-describedby');
+    expect(btn).toHaveAccessibleDescription('Switch your wallet to Polygon Amoy.');
   });
 
   it('送信中優先: isSubmitting なら "Mint to Relay" のまま', () => {

@@ -1,38 +1,3 @@
-/* Container for OpenFreeMap */
-.ofm-wrap {
-  width: 100%;
-  max-width: 1200px;
-  margin: 0 auto;
-}
-
-.ofm-toolbar {
-  display: flex;
-  gap: 8px;
-  margin: 0 0 10px 0;
-}
-
-.ofm-btn {
-  border: 1px solid #e0e0e0;
-  background: #2f5f8b;
-  color: #fff;
-  border-radius: 6px;
-  padding: 6px 10px;
-  cursor: pointer;
-}
-
-.ofm-btn.is-active,
-.ofm-btn:hover {
-  background: #4892d9;
-}
-
-.ofm-map {
-  width: 100%;
-  height: 70vh; /* Reasonable default inside the Vite template */
-  min-height: 360px;
-  border-radius: 8px;
-  overflow: hidden;
-}
-
 /* Marquee badge (clickable/tappable) */
 .ofm-marquee-wrap {
   display: inline-flex;
@@ -105,6 +70,16 @@
 
 .ofm-marquee[data-ready="true"][data-visible="true"] .ofm-marquee__track { animation-play-state: running; }
 .ofm-marquee[data-ready="false"] .ofm-marquee__track { animation-play-state: paused; }
+.ofm-marquee[data-visible="true"] .ofm-marquee__track { will-change: transform; }
+
+/* Zoomed out until the text is unreadable (data-ofm-lod on the map's canvas container,
+   set by NFTMarkers): the scrolling track gets no animation and no layer at all — not just
+   paused, since WebKit keeps an animated element's backing store even off screen. (A
+   temporary signal's pulse, on its marker wrapper, keeps going: it marks it as temporary.) */
+[data-ofm-lod] .ofm-marquee[data-visible] .ofm-marquee__track {
+  animation: none;
+  will-change: auto;
+}
 
 .ofm-marquee__unit { display: inline-block; white-space: nowrap; margin-right: var(--ofm-gap, 0px); }
 
@@ -128,6 +103,18 @@
   letter-spacing: 0.05em;
   transform: translateX(50%);
   /* Enable clicks on this element */
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* In place of the number on a marker without one (a temporary signal): 16px tall so the bar
+   stays clear of the dot, and still the tap target right above the dot — as wide as the "#0"
+   it replaced, centred on the dot the same way. At zoom 16 a marker is drawn at about half
+   size, so without it a signal could only be hit on its 16px-wide bar. */
+.ofm-marquee__spacer {
+  width: 40px;
+  height: 16px;
+  transform: translateX(50%);
   pointer-events: auto;
   cursor: pointer;
 }
