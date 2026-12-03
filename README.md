@@ -1,5 +1,39 @@
 # GeoRelationalNFT (NOROSI)
 
+## このリポジトリについて
+
+NOROSI のソースコードです。スマートコントラクト、Subgraph 定義、Web アプリケーションのソースコードを、非公開の開発リポジトリから取り出して公開しています。
+
+| 対象 | 場所 |
+| --- | --- |
+| スマートコントラクト | [packages/contracts/contracts/](packages/contracts/contracts/)（GeoRelationalNFT.sol、Fumi.sol ほか） |
+| Subgraph 定義 | [packages/subgraph/](packages/subgraph/)（schema.graphql、subgraph.template.yaml、src/mapping.ts） |
+| Web アプリケーション | [packages/frontend/](packages/frontend/)（Next.js） |
+
+### 調査時の版と現行の版
+
+- **調査時の版**：タグ [`survey-2026-07`](https://github.com/kajiyan/norosi/tree/survey-2026-07)。2026-07-29 の調査で、実験用サイト stg.norosi.xyz に配備されていた版です（開発リポジトリの 1c9bb8a、2026-07-28）。7/15・7/24・7/28 の回は、これより前の版で行いました。
+  - 3 条件の切り替え（`?cond=A|B|C`）は、このタグの [packages/frontend/src/lib/experiment/readCondition.ts](https://github.com/kajiyan/norosi/blob/survey-2026-07/packages/frontend/src/lib/experiment/readCondition.ts) にあります。現行の版にはありません。
+  - 調査のコントラクトは、Polygon Amoy の [`0xE6039D476D85098A61Fc7aB60aB78439852C5B83`](https://amoy.polygonscan.com/address/0xE6039D476D85098A61Fc7aB60aB78439852C5B83) です（2026-11-12 に停止）。
+  - LICENSE（MIT）は、タグ survey-2026-07 の版にも適用します。
+- **現行の版**：main。公開作品 [norosi.xyz](https://norosi.xyz) の版です（開発リポジトリの 828f0fa、2026-11-26）。Polygon メインネットの V2 [`0x9041a95B7257597eF046E9e9a9fE81CB00F07452`](https://polygonscan.com/address/0x9041a95B7257597eF046E9e9a9fE81CB00F07452) で動いています。
+
+### このリポジトリに含めていないもの
+
+- 調査データ（回答、追跡調査、GA4 の書き出し）
+- 8th Wall の XR Engine などの本体（packages/frontend/public/vendor/8thwall/ と、調査時の版（タグ survey-2026-07）にだけある packages/frontend/public/ar8-poc/assets/）。Git LFS のポインタだけを置いています。
+- packages/infra（AWS への配備）、.github（CI と配備のワークフロー）、docs/、CLAUDE.md などの開発用の文書
+
+そのため、次のものはこのリポジトリだけでは動きません。
+
+- AR 表示（/ar8）。8th Wall の本体がありません。
+- packages/frontend の `src/lib/analytics/__tests__/gtmSpec.test.ts` と、ルートの `pnpm gtm:setup:test`。調査データと同じ場所にある GTM の設定を読みます。
+- 配備。packages/infra と .github がありません。pnpm-lock.yaml には packages/infra の記録が残っています。
+
+git-lfs を入れた環境で clone すると、LFS の本体を取りに行って失敗します。`GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/kajiyan/norosi.git` で clone してください。
+
+---
+
 A cutting-edge NFT system combining geographic location, H3 spatial indexing, and advanced on-chain features with a modular pnpm monorepo architecture.
 
 ## 🌟 Features
@@ -43,7 +77,7 @@ Live at [norosi.xyz](https://norosi.xyz) (Chain ID: 137). Deployed 2026-11-20, r
 
 > **V2 (2026-11-20)** — the 490 tokens of V1 ([`0xCD33…90C8`](https://polygonscan.com/address/0xCD33d337b5f25f417689E2aB249125DaB8AD90C8), now paused) were re-minted 1:1 into this contract; V1 item URLs redirect here. V1 differs from the code in this repository: it does not implement the ERC-5521 interface (`supportsInterface(0x74342b55)` is `false`), measures distance on a flat plane, has a `Rarity` attribute and no `Waves` / `Weather`, its weather icon does not render (#426), and its image contracts cannot be replaced.
 
-Owner, authorized signer and royalty receiver are three separate accounts; see [CLAUDE.md](CLAUDE.md) → "Deployments (Polygon Mainnet - V2)" for the full record.
+Owner, authorized signer and royalty receiver are three separate accounts.
 
 ### Amoy Testnet (V5.0)
 
@@ -72,8 +106,7 @@ This project is organized as a pnpm workspace monorepo:
 packages/
 ├── contracts/      # Smart contracts (Hardhat + Solidity)
 ├── subgraph/       # The Graph indexer for on-chain data
-├── frontend/       # Next.js web application (React + wagmi)
-└── infra/          # SST v4 (DynamoDB, Lambda, CloudFront deployment)
+└── frontend/       # Next.js web application (React + wagmi)
 ```
 
 Each package is independently buildable and testable, with shared dependencies managed at the workspace root.
@@ -376,7 +409,6 @@ npx hardhat verify --network amoy <address> [constructorArgs...]
 
 ### Main Documentation
 
-- **[CLAUDE.md](CLAUDE.md)**: Comprehensive technical documentation and AI assistant guidance
 - **[README.md](README.md)**: This file - project overview and quick start
 
 ### Package Documentation
@@ -480,7 +512,9 @@ console.log(decoded[0]); // Type error!
 
 ## 📄 License
 
-MIT
+MIT — see [LICENSE](LICENSE). Third-party files under `packages/frontend/public/vendor/` keep their own licenses (see [packages/frontend/THIRD_PARTY_NOTICES](packages/frontend/THIRD_PARTY_NOTICES)).
+
+LICENSE（MIT）はソースコードに適用します。packages/frontend/public/ などの画像（イラスト、写真、ロゴ）は MIT の対象外で、著作権は各権利者に帰属します。packages/frontend/src/lib/og/fonts.embedded.json は Noto Sans JP（SIL Open Font License 1.1）を含みます。
 
 ## 🔗 Resources
 
